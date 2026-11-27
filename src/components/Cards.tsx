@@ -138,9 +138,13 @@ export const Row = memo(function Row({
       <i className={cx("node", flag, selId === t.id && "on")} />
       <span className="when">{clock(t.start)}</span>
       <Card t={t} sel={selId === t.id} onPick={onPick} />
-      {t.branches.map((b) => (
-        <LaneView key={b.id} b={b} open={opened.includes(b.id)} selId={selId} onToggle={onToggle} onPick={onPick} />
-      ))}
+      {t.branches.length > 0 && (
+        <div className="lanes">
+          {t.branches.map((b) => (
+            <LaneView key={b.id} b={b} open={opened.includes(b.id)} selId={selId} onToggle={onToggle} onPick={onPick} />
+          ))}
+        </div>
+      )}
     </div>
   );
 });

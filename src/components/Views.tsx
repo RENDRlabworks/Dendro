@@ -104,8 +104,9 @@ export function PhoneSpine(p: Props) {
 
 /* ---------------- desktop ---------------- */
 
-const COL = 256, GAP = 20, PAD_X = 40;
-const K_MIN = 0.3, K_MAX = 1.6;
+const K_MIN = 0.25, K_MAX = 1.6;
+/** Where the spine's cards start, so a jump back to the spine can line them up */
+const SPINE_X = 24;
 
 export function DeskBoard(p: Props & { panelW: number }) {
   const { s, onView, api, panelW } = p;
@@ -116,18 +117,29 @@ export function DeskBoard(p: Props & { panelW: number }) {
   panelRef.current = panelW;
   const [pct, setPct] = useState(100);
 
+  /* where each spine row sits on the canvas (unscaled), measured after every layout change */
+  const geo = useRef<{ top: number; bottom: number }[]>([]);
+  const measure = useCallback(() => {
+    const w = world.current;
+    if (!w) return;
+    geo.current = [...w.querySelectorAll<HTMLElement>(".row[data-row]")].map((r) => ({ top: r.offsetTop, bottom: r.offsetTop + r.offsetHeight }));
+  }, []);
+
   const apply = useCallback(() => {
     const { x, y, k } = cam.current, v = vp.current, w = world.current;
     if (!v || !w) return;
     w.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) scale(${k})`;
     v.style.backgroundPosition = `${x.toFixed(1)}px ${y.toFixed(1)}px`;
     v.style.backgroundSize = `${24 * k}px ${24 * k}px`;
-    const W = v.clientWidth - panelRef.current;
-    const step = COL + GAP, x0 = -x / k, x1 = (W - x) / k, N = s.turns.length;
-    const a = clamp(Math.ceil((x0 - PAD_X - COL) / step) - 1, 0, N - 1);
-    const b = clamp(Math.floor((x1 - PAD_X) / step) - 1, a, N - 1);
+    const g = geo.current;
+    if (!g.length) return;
+    const y0 = -y / k + 8, y1 = (v.clientHeight - y) / k - 8;
+    let a = g.findIndex((r) => r.bottom > y0);
+    if (a < 0) a = g.length - 1;
+    let b = a;
+    while (b + 1 < g.length && g[b + 1].top < y1) b++;
     onView([a, b]);
-  }, [onView, s]);
+  }, [onView]);
 
   /* the most the board can be pulled past its edges */
   const bound = useCallback(() => {
@@ -172,11 +184,13 @@ export function DeskBoard(p: Props & { panelW: number }) {
 
   useLayoutEffect(() => {
     cam.current = { x: 0, y: 0, k: 1 };
+    measure();
     apply();
-  }, [s, apply]);
-  useEffect(() => {
+  }, [s, apply, measure]);
+  useLayoutEffect(() => {
+    measure();
     apply();
-  }, [p.expanded, panelW, apply]);
+  }, [p.expanded, panelW, apply, measure]);
 
   useEffect(() => {
     api.current = {
@@ -186,10 +200,14 @@ export function DeskBoard(p: Props & { panelW: number }) {
         if (!v || !w || !el) return;
         const c = cam.current, wr = w.getBoundingClientRect(), er = el.getBoundingClientRect();
         const wx = (er.left - wr.left) / c.k, wy = (er.top - wr.top) / c.k, ew = er.width / c.k, eh = er.height / c.k;
-        const W = v.clientWidth - panelRef.current, H = v.clientHeight;
-        const tx = W / 2 - (wx + ew / 2) * c.k;
-        const top = c.y + wy * c.k;
-        const ty = top < 12 || top + eh * c.k > H - 12 ? Math.min(0, 48 - wy * c.k) : c.y;
+        const W = v.clientWidth - panelRef.current - 32, H = v.clientHeight;
+        /* only move along an axis where the card is out of view: back to the spine for a spine card, centred for a
+           branch card; vertically, the card lands a fifth of the way down */
+        const left = c.x + wx * c.k, top = c.y + wy * c.k;
+        const inX = left >= 8 && left + ew * c.k <= W - 8, inY = top >= 8 && top + eh * c.k <= H - 8;
+        const onSpine = !el.closest(".lanes");
+        const tx = inX ? c.x : onSpine ? Math.min(0, SPINE_X - (wx - 72) * c.k) : W / 2 - (wx + ew / 2) * c.k;
+        const ty = inY ? c.y : Math.min(0, H * 0.2 - wy * c.k);
         if (smooth) glide(tx, ty);
         else {
           stop();
@@ -200,7 +218,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
     };
   }, [api, apply, glide]);
 
-  /* wheel: trackpad scroll pans both ways, a mouse wheel pans along the spine, ctrl / pinch zooms */
+  /* wheel: trackpad scroll pans both ways, a mouse wheel pans down the spine (shift for sideways), ctrl / pinch zooms */
   useEffect(() => {
     const v = vp.current!;
     const onWheel = (e: WheelEvent) => {
@@ -214,9 +232,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
       }
       const line = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? v.clientWidth : 1;
       let dx = e.deltaX * line, dy = e.deltaY * line;
-      const wd = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
-      const mouse = e.deltaMode !== 0 || (!!wd && wd % 120 === 0 && Math.abs(wd) !== Math.abs(e.deltaY) * 3 && dx === 0);
-      if ((mouse && !e.shiftKey) || (e.shiftKey && dx === 0)) [dx, dy] = [dy, 0];
+      if (e.shiftKey && dx === 0) [dx, dy] = [dy, 0];
       cam.current.x -= dx;
       cam.current.y -= dy;
       bound();
@@ -306,7 +322,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
       <div className="world" ref={world}>
         <Rows {...p} desk />
       </div>
-      <div className="zoom" style={{ right: panelW + 16 }}>
+      <div className="zoom" style={{ right: panelW + 40 }}>
         <button type="button" onClick={() => zoomBtn(1 / 1.2)} aria-label="Zoom out"><Icon k="minus" size={14} /></button>
         <button type="button" className="zpct" onClick={() => { const c = cam.current; glide(c.x, c.y, 1); setPct(100); }} aria-label="Reset zoom">{pct}%</button>
         <button type="button" onClick={() => zoomBtn(1.2)} aria-label="Zoom in"><Icon k="plus" size={14} /></button>

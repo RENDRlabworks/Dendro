@@ -15,9 +15,11 @@ Everything happens in the browser. There is no server and no AI; files are parse
 
 | | Phone | Desktop |
 |---|---|---|
-| Spine | Vertical scroll, branch lanes indented under their card | Left to right, branches below their card |
-| Navigation | Scroll; the rail on the right edge | Drag or scroll to pan, pinch or `Ctrl` + wheel to zoom; the rail along the bottom |
+| Spine | Vertical scroll, branch lanes indented under their card | A vertical spine on a canvas, times in a gutter on the left, branches fanning out to the right of their turn |
+| Navigation | Scroll; the rail on the right edge | Drag or scroll to pan in any direction (a mouse wheel pans down, `Shift` + wheel sideways), pinch or `Ctrl` + wheel to zoom; the rail on the right edge |
 | Detail | Bottom sheet | Side panel |
+
+Dendro is built desktop-first; the phone layout is for a quick look.
 
 The rail has one tick per turn, with flagged turns in red or amber and the visible range shaded. Tap it to glide to a turn, or press and drag to scrub.
 

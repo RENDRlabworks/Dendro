@@ -1,11 +1,11 @@
 /** The signature minimap: a thin rail with one tick per turn, flagged ticks coloured, the visible range shaded.
- *  Tap to glide to a turn; press and drag to scrub. Vertical on the phone's right edge, horizontal along the desktop's
- *  bottom edge. */
+ *  Tap to glide to a turn; press and drag to scrub. It runs down the right edge, beside the vertical spine, and moves
+ *  left of the side panel when that is open. */
 import { memo, useRef, useState } from "react";
 import type { Turn } from "../lib/types";
 import { clamp, cx } from "../lib/format";
 
-type Props = { turns: Turn[]; view: [number, number]; vertical: boolean; onJump: (i: number, smooth: boolean) => void };
+type Props = { turns: Turn[]; view: [number, number]; vertical: boolean; onJump: (i: number, smooth: boolean) => void; right?: number };
 
 const tone = (t: Turn) =>
   t.red || t.branches.some((b) => b.red) ? "red" : t.amber || t.branches.some((b) => b.amber) ? "amber" : "";
@@ -22,7 +22,7 @@ export const Ticks = memo(function Ticks({ turns, vertical }: { turns: Turn[]; v
   );
 });
 
-export function Rail({ turns, view, vertical, onJump }: Props) {
+export function Rail({ turns, view, vertical, onJump, right = 0 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<number | null>(null);
   const down = useRef<{ i: number; moved: boolean } | null>(null);
@@ -39,6 +39,7 @@ export function Rail({ turns, view, vertical, onJump }: Props) {
     <div
       ref={ref}
       className={cx("rail", vertical ? "v" : "h", drag != null && "drag")}
+      style={right ? { right } : undefined}
       role="slider"
       aria-label="Turns"
       aria-valuemin={1}
