@@ -1,11 +1,12 @@
 /** Dendro: open session files, lay the turns on a spine, flag where it went sideways, open any turn in full */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { parseSession, type Input } from "../lib/parse";
+import { IMG_FILE, parseSession, type Input } from "../lib/parse";
 import { sampleSession } from "../lib/sample";
 import { addRecent, clearRecent, getRecent, type Recent } from "../lib/recent";
-import type { Session, Turn } from "../lib/types";
+import type { Img, Session, Turn } from "../lib/types";
 import { clamp, cx, dur } from "../lib/format";
 import { Detail } from "./Detail";
+import { Gallery, ImageCtx, Lightbox } from "./Gallery";
 import { Icon } from "./Icon";
 import { Rail } from "./Rail";
 import { DeskBoard, PhoneSpine, type ViewApi } from "./Views";
@@ -42,7 +43,7 @@ async function droppedFiles(dt: DataTransfer): Promise<File[]> {
     }
   };
   for (const e of items) await walk(e, "");
-  return out.filter((f) => /\.jsonl?$/i.test(f.name) || !/\.\w+$/.test(f.name));
+  return out.filter((f) => /\.jsonl?$/i.test(f.name) || IMG_FILE.test(f.name) || !/\.\w+$/.test(f.name));
 }
 
 export function App() {
@@ -55,7 +56,11 @@ export function App() {
   const [closing, setClosing] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [view, setView] = useState<[number, number]>([0, 0]);
-  const [zoomImg, setZoomImg] = useState<string | null>(null);
+  const [lb, setLb] = useState<number | null>(null);
+  const [gallery, setGallery] = useState(false);
+  const raw = useRef<{ inputs: Input[]; sample: boolean } | null>(null);
+  const disk = useRef(new Map<string, string>());
+  const imgIn = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const mobile = useMedia("(max-width: 760px)");
   const api = useRef<ViewApi | null>(null);
@@ -68,18 +73,42 @@ export function App() {
     setErr(null);
     await new Promise((r) => setTimeout(r, 30));
     try {
-      const inputs: Input[] = src[0] instanceof File
-        ? await Promise.all((src as File[]).map(async (f) => ({
+      /* image files are matched by name to screenshots Claude saved; anything else is read as a session file */
+      const files = src[0] instanceof File ? (src as File[]) : [];
+      const isImg = (f: File) => f.type.startsWith("image/") || IMG_FILE.test(f.name);
+      const imgs = files.filter(isImg);
+      const docs = files.filter((f) => !isImg(f));
+      if (files.length && !docs.length) {
+        if (!raw.current) throw new Error("Open a session file first, then add its images.");
+        for (const f of imgs) disk.current.set(f.name.toLowerCase(), URL.createObjectURL(f));
+        const before = s?.missing ?? 0;
+        const next = parseSession(raw.current.inputs, disk.current);
+        next.sample = raw.current.sample;
+        setS(next);
+        const found = before - next.missing;
+        if (found <= 0) setErr(`None of those ${imgs.length} image${imgs.length === 1 ? "" : "s"} match a file named in this session.`);
+        return;
+      }
+      if (docs.length) {
+        for (const u of disk.current.values()) URL.revokeObjectURL(u);
+        disk.current = new Map(imgs.map((f) => [f.name.toLowerCase(), URL.createObjectURL(f)]));
+      }
+      const inputs: Input[] = files.length
+        ? await Promise.all(docs.map(async (f) => ({
             name: (f as File & { dendroPath?: string }).dendroPath || f.webkitRelativePath || f.name,
             text: await f.text(),
           })))
         : (src as Input[]);
-      const next = parseSession(inputs);
+      if (!files.length) disk.current = new Map();
+      const next = parseSession(inputs, disk.current);
       if (!next.turns.length) throw new Error(`No Claude Code turns found in ${inputs.map((i) => i.name).join(", ")}. Dendro reads session .jsonl files from ~/.claude/projects.`);
       next.sample = sample;
+      raw.current = { inputs, sample };
       setS(next);
       setSelId(null);
       setOpen(false);
+      setGallery(false);
+      setLb(null);
       setExpanded(new Set());
       if (!sample) setRecent(addRecent({ names: inputs.map((i) => i.name), date: new Date().toISOString(), turns: next.turns.length }));
     } catch (e) {
@@ -87,7 +116,7 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [s]);
 
   /* drag and drop anywhere */
   useEffect(() => {
@@ -139,6 +168,7 @@ export function App() {
     setSelId(id);
     if (openIt) {
       setOpen(true);
+      setGallery(false);
       setClosing(false);
     }
   }, []);
@@ -151,13 +181,14 @@ export function App() {
     });
   }, []);
   const close = useCallback(() => {
-    if (!open) return;
+    if (!open && !gallery) return;
     setClosing(true);
     setTimeout(() => {
       setOpen(false);
+      setGallery(false);
       setClosing(false);
     }, 150);
-  }, [open]);
+  }, [open, gallery]);
   const step = useCallback((d: 1 | -1) => {
     if (!s || !nav.length) return;
     const i = sel ? nav.findIndex((t) => t.id === sel.id) : -1;
@@ -188,6 +219,26 @@ export function App() {
     setSelId(id);
     jumpTo(id);
   }, [jumpTo]);
+  /* open a turn in full from the gallery or the viewer */
+  const openTurn = useCallback((id: string) => {
+    setLb(null);
+    setGallery(false);
+    setOpen(true);
+    setClosing(false);
+    go(id);
+  }, [go]);
+  const imageApi = useMemo(() => ({
+    open: (im: Img) => {
+      const i = s ? s.images.indexOf(im) : -1;
+      if (i >= 0) setLb(i);
+    },
+    gallery: () => {
+      setOpen(false);
+      setClosing(false);
+      setGallery(true);
+    },
+    addImages: () => imgIn.current?.click(),
+  }), [s]);
   const railJump = useCallback((i: number, smooth: boolean) => {
     if (s?.turns[i]) api.current?.jump(s.turns[i].id, smooth);
   }, [s]);
@@ -196,9 +247,9 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || (e.target as Element).closest?.("input,textarea")) return;
+      if (lb != null) return;
       if (e.key === "Escape") {
-        if (zoomImg) setZoomImg(null);
-        else close();
+        close();
         return;
       }
       if (!s) return;
@@ -206,19 +257,33 @@ export function App() {
       else if (e.key === "j" || e.key === "ArrowRight" || e.key === "ArrowDown") { if (!(e.target as Element).closest?.(".dt-body") || e.key === "j") { e.preventDefault(); step(1); } }
       else if (e.key === "k" || e.key === "ArrowLeft" || e.key === "ArrowUp") { if (!(e.target as Element).closest?.(".dt-body") || e.key === "k") { e.preventDefault(); step(-1); } }
       else if (e.key === "o") fileIn.current?.click();
+      else if (e.key === "i" && s.images.length) imageApi.gallery();
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
-  }, [s, zoomImg, close, nextFlag, step]);
+  }, [s, lb, close, nextFlag, step, imageApi]);
 
   const flagPos = sel && sel.flags.length ? flagged.findIndex((t) => t.id === sel.id) + 1 : 0;
   const tone = s ? (s.stats.red ? "red" : s.stats.amber ? "amber" : "") : "";
-  const panelW = !mobile && open && sel ? PANEL_W : 0;
+  const panelW = !mobile && ((open && sel) || gallery) ? PANEL_W : 0;
 
   const picker = (
     <input
       ref={fileIn}
       type="file"
+      multiple
+      hidden
+      onChange={(e) => {
+        load([...(e.target.files ?? [])]);
+        e.target.value = "";
+      }}
+    />
+  );
+  const imgPicker = (
+    <input
+      ref={imgIn}
+      type="file"
+      accept="image/*"
       multiple
       hidden
       onChange={(e) => {
@@ -238,8 +303,10 @@ export function App() {
     );
 
   return (
+    <ImageCtx.Provider value={imageApi}>
     <div className={cx("app", mobile ? "is-phone" : "is-desk")}>
       {picker}
+      {imgPicker}
       <header className="hdr">
         <button type="button" className="mk" onClick={() => { setS(null); setErr(null); }} aria-label="Back to start">
           <Icon k="mark" size={18} />
@@ -255,6 +322,12 @@ export function App() {
           </div>
         )}
         <div className="h-r">
+          {(s.images.length > 0 || s.missing > 0) && (
+            <button type="button" className={cx("imgbtn", gallery && "on")} onClick={() => (gallery ? close() : imageApi.gallery())} aria-label={`Images (${s.images.length})`} title="All images (I)">
+              <Icon k="image" size={16} />
+              <span>{s.images.length}</span>
+            </button>
+          )}
           <button type="button" className={cx("flagbtn", tone)} disabled={!flagged.length} onClick={() => nextFlag(1)} title="Next flagged card (F)">
             <i />
             <span className="fl-l">{mobile ? "Next" : "Next flag"}</span>
@@ -282,21 +355,17 @@ export function App() {
           <DeskBoard s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} api={api} panelW={panelW} />
         )}
         <Rail turns={s.turns} view={view} vertical={mobile} onJump={railJump} />
-        {open && sel && (
-          <>
-            {mobile && <div className={cx("scrim", closing && "closing")} onClick={close} />}
-            <Detail s={s} t={sel} mobile={mobile} closing={closing} onClose={close} onStep={step} onBranch={showBranch} onGo={go} onImage={setZoomImg} />
-          </>
+        {((open && sel) || gallery) && mobile && <div className={cx("scrim", closing && "closing")} onClick={close} />}
+        {open && sel && !gallery && (
+          <Detail s={s} t={sel} mobile={mobile} closing={closing} onClose={close} onStep={step} onBranch={showBranch} onGo={go} />
         )}
+        {gallery && <Gallery s={s} mobile={mobile} closing={closing} onClose={close} onGo={openTurn} />}
       </main>
 
-      {zoomImg && (
-        <div className="lightbox" onClick={() => setZoomImg(null)} role="dialog" aria-label="Image">
-          <img src={zoomImg} alt="" />
-        </div>
-      )}
+      {lb != null && <Lightbox s={s} index={lb} onIndex={setLb} onClose={() => setLb(null)} onGo={openTurn} />}
       {dragOver && <DropHint />}
     </div>
+    </ImageCtx.Provider>
   );
 }
 
@@ -306,7 +375,7 @@ function DropHint() {
       <div>
         <Icon k="open" size={22} />
         <b>Drop session files or a session folder</b>
-        <span>Main .jsonl and any subagents/agent-*.jsonl together</span>
+        <span>The main .jsonl, any subagents/agent-*.jsonl, and screenshots Claude saved</span>
       </div>
     </div>
   );

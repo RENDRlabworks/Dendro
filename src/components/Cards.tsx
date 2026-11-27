@@ -3,6 +3,7 @@ import { memo } from "react";
 import type { Branch, Session, Turn } from "../lib/types";
 import { base, clock, cx, day, dur } from "../lib/format";
 import { Icon, Tile } from "./Icon";
+import { useImages } from "./Gallery";
 
 export type Pick = (id: string, open?: boolean) => void;
 
@@ -16,6 +17,7 @@ function Count({ k, n, label }: { k: "edit" | "command" | "read" | "agent"; n: n
 }
 
 export const Card = memo(function Card({ t, sel, onPick }: { t: Turn; sel: boolean; onPick: Pick }) {
+  const img = useImages();
   const shown = t.files.slice(0, 3);
   const more = t.files.length - shown.length;
   const d = dur(t.end - t.start);
@@ -67,9 +69,16 @@ export const Card = memo(function Card({ t, sel, onPick }: { t: Turn; sel: boole
       {t.thumbs.length > 0 && (
         <div className="c-thumbs">
           {t.thumbs.slice(0, 4).map((im, i) => (
-            <img key={i} src={im.src} alt="" loading="lazy" decoding="async" />
+            <span
+              key={i}
+              className={cx("th", im.from === "you" && "by-you")}
+              title={im.label}
+              onClick={(e) => { e.stopPropagation(); img.open(im); }}
+            >
+              <img src={im.src} alt={im.label} loading="lazy" decoding="async" />
+            </span>
           ))}
-          {t.thumbs.length > 4 && <span>+{t.thumbs.length - 4}</span>}
+          {t.thumbs.length > 4 && <span className="th-more">+{t.thumbs.length - 4}</span>}
         </div>
       )}
     </div>
@@ -120,6 +129,7 @@ export const Row = memo(function Row({
 /** The source of the spine: what was opened and the totals that answer "what happened" at a glance */
 export function SessionCard({ s, onJumpFlag }: { s: Session; onJumpFlag: (tone: "red" | "amber") => void }) {
   const st = s.stats;
+  const img = useImages();
   const span = s.end - s.start;
   return (
     <div className="row src">
@@ -151,6 +161,18 @@ export function SessionCard({ s, onJumpFlag }: { s: Session; onJumpFlag: (tone: 
             <i />{st.amber} to check
           </button>
         </div>
+        {(s.images.length > 0 || s.missing > 0) && (
+          <button type="button" className="s-imgs" onClick={img.gallery}>
+            <span className="s-stack">
+              {s.images.slice(-3).map((im, i) => <img key={i} src={im.src} alt="" loading="lazy" />)}
+            </span>
+            <span className="s-il">
+              <b>{s.images.length} image{s.images.length === 1 ? "" : "s"}</b>
+              <span>{s.images.filter((i) => i.from === "claude").length} from Claude{s.missing ? ` · ${s.missing} not in the file` : ""}</span>
+            </span>
+            <Icon k="chev" size={14} className="chev" />
+          </button>
+        )}
         {st.files.length > 0 && (
           <div className="s-files">
             <span className="k">Most edited</span>

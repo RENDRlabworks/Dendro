@@ -5,6 +5,7 @@ import type { Item, Session, ToolCall, Turn } from "../lib/types";
 import { hunkLines, lineDiff, type DLine } from "../lib/diff";
 import { base, clock, cx, dur, plural } from "../lib/format";
 import { Icon, Tile, iconFor } from "./Icon";
+import { Missing, Strip, useImages } from "./Gallery";
 
 type Props = {
   s: Session;
@@ -15,7 +16,6 @@ type Props = {
   onStep: (d: 1 | -1) => void;
   onBranch: (branchId: string) => void;
   onGo: (turnId: string) => void;
-  onImage: (src: string) => void;
 };
 
 /* -------- text -------- */
@@ -152,8 +152,9 @@ function ToolInput({ c }: { c: ToolCall }) {
   return <Long text={JSON.stringify(i, null, 2)} />;
 }
 
-const ToolRow = memo(function ToolRow({ c, onBranch, onImage }: { c: ToolCall; onBranch: (id: string) => void; onImage: (s: string) => void }) {
+const ToolRow = memo(function ToolRow({ c, onBranch }: { c: ToolCall; onBranch: (id: string) => void }) {
   const [open, setOpen] = useState(false);
+  const img = useImages();
   const quietOut = c.kind === "edit" && !c.error && c.result.length < 300;
   return (
     <div className={cx("tr", open && "open", c.error && "err", c.rejected && "rej")}>
@@ -164,6 +165,12 @@ const ToolRow = memo(function ToolRow({ c, onBranch, onImage }: { c: ToolCall; o
         {c.error && <span className="pill red"><i />Failed</span>}
         {c.rejected && <span className="pill amber"><i />Stopped</span>}
         {!c.hasResult && <span className="pill">No result</span>}
+        {c.images.length > 0 && (
+          <span className="tr-img" role="button" tabIndex={-1} onClick={(e) => { e.stopPropagation(); img.open(c.images[0]); }} title="View image">
+            <img src={c.images[0].src} alt="" loading="lazy" />
+            {c.images.length > 1 && <em>{c.images.length}</em>}
+          </span>
+        )}
         {c.ms != null && c.ms >= 1000 && <span className="tr-ms">{dur(c.ms)}</span>}
         <Icon k="chev" size={14} className="chev" />
       </button>
@@ -180,15 +187,8 @@ const ToolRow = memo(function ToolRow({ c, onBranch, onImage }: { c: ToolCall; o
             <>
               <div className="io-l">{c.error ? "Error" : "Output"}</div>
               {c.result ? <Long text={c.result} className={cx("code", quietOut && "quiet", c.error && "bad")} /> : !c.images.length && <div className="io-k">No output</div>}
-              {c.images.length > 0 && (
-                <div className="imgs">
-                  {c.images.map((im, k) => (
-                    <button type="button" key={k} onClick={() => onImage(im.src)}>
-                      <img src={im.src} alt={`Output image ${k + 1}`} loading="lazy" />
-                    </button>
-                  ))}
-                </div>
-              )}
+              {c.images.length > 0 && <Strip images={c.images} />}
+              {c.imageRefs.length > 0 && <div className="io-k">Saved, not in the session: {c.imageRefs.join(", ")}</div>}
             </>
           )}
         </div>
@@ -212,14 +212,16 @@ function Thinking({ text }: { text: string }) {
   );
 }
 
-function ItemView({ it, onBranch, onImage }: { it: Item; onBranch: (id: string) => void; onImage: (s: string) => void }) {
+function ItemView({ it, onBranch }: { it: Item; onBranch: (id: string) => void }) {
   if (it.k === "text") return <div className="say"><Rich text={it.text} /></div>;
   if (it.k === "thinking") return <Thinking text={it.text} />;
   if (it.k === "note") return <div className={`note ${it.tone}`}><i />{it.text}</div>;
-  return <ToolRow c={it.call} onBranch={onBranch} onImage={onImage} />;
+  return <ToolRow c={it.call} onBranch={onBranch} />;
 }
 
-export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo, onImage }: Props) {
+export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo }: Props) {
+  const img = useImages();
+  const claudeImgs = t.thumbs.filter((i) => i.from === "claude");
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
     body.current?.scrollTo({ top: 0 });
@@ -300,24 +302,24 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo,
           )}
         </div>
 
+        {claudeImgs.length > 0 && (
+          <div className="t-imgs">
+            <div className="io-l">{claudeImgs.length === 1 ? "Image from Claude" : `${claudeImgs.length} images from Claude`}</div>
+            <Strip images={claudeImgs} big />
+          </div>
+        )}
+        {t.missing.length > 0 && <Missing n={t.missing.length} files={t.missing} onAdd={img.addImages} />}
+
         <div className="you">
           <div className="who">{t.lane === "agent" ? "Task for the subagent" : "You"}</div>
           {t.prompt ? <div className="prose">{t.prompt}</div> : <div className="prose dim">No message starts this part of the session.</div>}
-          {t.promptImages.length > 0 && (
-            <div className="imgs">
-              {t.promptImages.map((im, k) => (
-                <button type="button" key={k} onClick={() => onImage(im.src)}>
-                  <img src={im.src} alt={`Attached image ${k + 1}`} />
-                </button>
-              ))}
-            </div>
-          )}
+          {t.promptImages.length > 0 && <Strip images={t.promptImages} />}
         </div>
 
         <div className="flow">
           {t.items.length === 0 && <div className="note quiet"><i />No reply recorded</div>}
           {t.items.map((it, k) => (
-            <ItemView key={k} it={it} onBranch={onBranch} onImage={onImage} />
+            <ItemView key={k} it={it} onBranch={onBranch} />
           ))}
         </div>
       </div>

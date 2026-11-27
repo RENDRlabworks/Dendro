@@ -11,6 +11,7 @@ Everything happens in the browser. There is no server and no AI; files are parse
 3. Read the spine. Each card is one of your turns: the first line of your message, counts of edits, commands and reads, files touched, duration, flags and image thumbnails.
 4. Press **Next flag** (or `F`, `Shift+F` to go back) to step through every flagged card, including those inside branches.
 5. Tap a card for the full turn: your message and images, Claude's replies, and each tool call as a row that opens to its input and output. Edits show as red and green diffs.
+6. Tap any thumbnail, or the image button in the header (`I`), to see the session's images. The viewer steps through every image in the session in order (arrows or swipe) and links back to the turn that made each one.
 
 | | Phone | Desktop |
 |---|---|---|
@@ -27,6 +28,8 @@ Keys: `J` / `K` or arrows for next and previous turn, `F` for the next flag, `O`
 - **Turns.** The main line is every non-sidechain entry in file order. A new card starts at each real user prompt (not tool results, meta messages, command output or caveats). Slash commands show as `/command args`.
 - **Rewinds.** When you edit an earlier message or restore a checkpoint, Claude Code keeps the old branch in the file. Dendro finds prompts that are not ancestors of the session's last message but fork off that ancestry, and hangs them (with everything after them) as a dashed side branch off the turn that replaced them.
 - **Subagents.** Sidechain entries, from the main file or from separate `agent-*.jsonl` files, are grouped by agent and hung off the Task or Agent call that started them (matched by agent id, then by prompt, then by time).
+- **Images.** Images you attached, screenshots Claude opened (a Read of a PNG, or a screenshot tool's output), images any tool returned, and SVGs Claude wrote. They show as thumbnails on the card, as a strip at the top of the turn, on the tool row that made them, and in the gallery.
+- **Images not in the file.** A screenshot Claude saved to disk but never opened isn't stored in the session. Dendro lists image file names that appear in Claude's commands and tool inputs but nowhere as an image. Add those files (pick them, or drop them with the session) and Dendro matches them by file name. They are shown from memory and never stored.
 - **Red flags.** Failed tool calls (`is_error`) and API or system errors.
 - **Amber flags.** Interrupted turns, tool calls you stopped or rejected, and any file edited 3 or more times in one turn.
 
@@ -44,7 +47,7 @@ npm run build    # type check, then a single self-contained dist/index.html
 
 The build inlines all code and styles into one HTML file, so `dist/index.html` can be opened from disk, sent to a phone, or hosted anywhere static. The only network request is the Host Grotesk font from Google Fonts, with a system font fallback.
 
-`Open a sample session` on the start screen loads a made-up habit-tracker build (`src/lib/sample.ts`) that exercises every feature: failed commands, an interrupted turn, repeated edits, two subagents in their own file, a rewound prompt and a pasted screenshot.
+`Open a sample session` on the start screen loads a made-up habit-tracker build (`src/lib/sample.ts`) that exercises every feature: failed commands, an interrupted turn, repeated edits, two subagents in their own file, a rewound prompt, a pasted screenshot, screenshots Claude takes and opens, an SVG icon it writes, and one screenshot it saves without opening.
 
 ### Layout
 
@@ -58,6 +61,7 @@ src/components/Views.tsx  the phone spine and the desktop board (pan and zoom)
 src/components/Cards.tsx  turn cards, branch lanes, the session card
 src/components/Rail.tsx   the minimap rail
 src/components/Detail.tsx the sheet / side panel with tool rows and diffs
+src/components/Gallery.tsx  image strips, the gallery and the full-screen viewer
 src/styles/             tokens (light and dark) and the stylesheet
 ```
 

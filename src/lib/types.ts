@@ -1,6 +1,17 @@
 /** Dendro's model of a session: turns on a spine, with subagents and rewinds hanging off them as branches */
 
-export type Img = { src: string };
+/** An image in the session: one you attached, or one Claude produced (a screenshot it read, a tool's image output, an
+ *  SVG it wrote, or a file it saved that you added from disk) */
+export type Img = {
+  src: string;
+  from: "you" | "claude";
+  /** What made it: "Your image 1", "Read · shots/home.png", "Write · icon.svg" */
+  label: string;
+  /** Added from disk by file name, not stored in the session */
+  disk?: boolean;
+  turnId?: string;
+  callId?: string;
+};
 export type ToolKind = "edit" | "command" | "read" | "agent" | "other";
 export type Tone = "red" | "amber";
 
@@ -24,6 +35,8 @@ export type ToolCall = {
   rejected: boolean;
   patch?: Hunk[];
   ms?: number;
+  /** Image files this call mentions that are not in the session (saved to disk, never opened) */
+  imageRefs: string[];
   /** For Task / Agent calls: the branch that holds the subagent's own work */
   branchId?: string;
   agentId?: string;
@@ -61,7 +74,10 @@ export type Turn = {
   flags: Flag[];
   red: boolean;
   amber: boolean;
+  /** Every image in the turn, yours first, then Claude's in order */
   thumbs: Img[];
+  /** Image files mentioned in this turn that the session file doesn't hold */
+  missing: string[];
   branches: Branch[];
   /** For branch turns: the main turn they hang off */
   parentId?: string;
@@ -106,5 +122,10 @@ export type Session = {
   end: number;
   stats: Stats;
   warnings: string[];
+  /** Every image in reading order */
+  images: Img[];
+  /** How many mentioned image files are not in the session (and were not added from disk) */
+  missing: number;
+  missingFiles: string[];
   sample?: boolean;
 };

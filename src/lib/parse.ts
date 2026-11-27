@@ -18,6 +18,7 @@ const EDIT = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 const CMD = new Set(["Bash", "PowerShell"]);
 const READ = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead"]);
 const AGENT = new Set(["Task", "Agent"]);
+const call0Kind = (name: string): ToolKind => kindOf(name);
 export const kindOf = (name: string): ToolKind =>
   EDIT.has(name) ? "edit" : CMD.has(name) ? "command" : READ.has(name) ? "read" : AGENT.has(name) ? "agent" : "other";
 
@@ -31,13 +32,18 @@ const textOf = (c: unknown) =>
     .filter((b) => b?.type === "text" && typeof b.text === "string")
     .map((b) => b.text as string)
     .join("\n");
-function imgOf(b: E): Img | null {
-  const s = b?.source;
-  if (b?.type !== "image" || !s) return null;
-  if (s.type === "base64" && s.data) return { src: `data:${s.media_type || "image/png"};base64,${s.data}` };
-  if (s.type === "url" && s.url) return { src: s.url };
+/** The image in a content block, as a src: Anthropic's base64 / url sources, or an MCP-style { data, mimeType } */
+function srcOf(b: E): string | null {
+  if (b?.type !== "image") return null;
+  const s = b.source;
+  if (s?.type === "base64" && s.data) return `data:${s.media_type || "image/png"};base64,${s.data}`;
+  if (s?.type === "url" && s.url) return String(s.url);
+  if (typeof b.data === "string" && b.data) return `data:${b.mimeType || b.mediaType || "image/png"};base64,${b.data}`;
   return null;
 }
+const IMG_PATH = /(?:[\w.~@-]+\/)*[\w.~@-]+\.(?:png|jpe?g|webp|gif)\b/gi;
+export const IMG_FILE = /\.(png|jpe?g|webp|gif|svg)$/i;
+const baseName = (p: string) => p.split(/[\\/]/).pop()!.toLowerCase();
 const strip = (s: string) => s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
 const firstLine = (s: unknown) =>
   String(s ?? "")
@@ -114,13 +120,13 @@ export function summarize(name: string, i: Record<string, unknown>): string {
 }
 
 type Result = { block: E; e: E };
-type Ctx = { results: Map<string, Result>; agentCalls: ToolCall[]; uses: Map<string, number> };
+type Ctx = { results: Map<string, Result>; agentCalls: ToolCall[]; uses: Map<string, number>; disk: Map<string, string> };
 
 function newTurn(lane: Lane, id: string, prompt: string, imgs: Img[], ts: number, order: number): Turn {
   return {
     id, n: 0, label: "", lane, prompt, title: firstLine(prompt) || "(no message)", promptImages: imgs, items: [],
     start: ts, end: ts, calls: 0, edits: 0, commands: 0, reads: 0, agents: 0, files: [], flags: [], red: false,
-    amber: false, thumbs: [], branches: [], order,
+    amber: false, thumbs: [], missing: [], branches: [], order,
   };
 }
 
@@ -129,22 +135,47 @@ function makeCall(b: E, e: E, ctx: Ctx): ToolCall {
   const input = (b.input && typeof b.input === "object" ? b.input : {}) as Record<string, unknown>;
   const r = ctx.results.get(b.id);
   const rb = r?.block;
-  const images: Img[] = [];
+  const srcs: string[] = [];
   let result = "";
   if (rb) {
     if (typeof rb.content === "string") result = rb.content;
     else
       for (const x of blocks(rb.content)) {
         if (x?.type === "text") result += (result ? "\n" : "") + x.text;
-        const im = imgOf(x);
-        if (im) images.push(im);
+        const src = srcOf(x);
+        if (src) srcs.push(src);
       }
   }
   const tur = r?.e?.toolUseResult;
+  /* Read of an image keeps a copy in toolUseResult.file */
+  if (!srcs.length && tur?.type === "image" && typeof tur.file?.base64 === "string")
+    srcs.push(`data:${tur.file.type || "image/png"};base64,${tur.file.base64}`);
+  /* an SVG Claude wrote is an image it made */
+  const fp = String(input.file_path ?? "");
+  if (name === "Write" && /\.svg$/i.test(fp) && /<svg[\s>]/i.test(String(input.content ?? "")))
+    srcs.push(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(String(input.content))}`);
+  const what = `${toolLabel(name)} · ${summarize(name, input) || "image"}`;
+  const images: Img[] = srcs.map((src, k) => ({ src, from: "claude", label: srcs.length > 1 ? `${what} (${k + 1})` : what, callId: b.id }));
+  /* image files the call names (a screenshot saved to disk) that the session doesn't hold: match ones added from disk */
+  const imageRefs: string[] = [];
+  /* names inside text Claude writes (a manifest, a stylesheet) are references, not saved images */
+  if (!(name === "Read" && images.length) && call0Kind(name) !== "edit" && name !== "Grep" && name !== "Glob") {
+    /* only what Claude asked for (a command, a tool's file name), never a tool's output, which can list any file */
+    const text = Object.values(input).filter((v) => typeof v === "string").join("\n");
+    const seen = new Set<string>();
+    for (const m of text.match(IMG_PATH) ?? []) {
+      const k = baseName(m);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const src = ctx.disk.get(k);
+      if (src) images.push({ src, from: "claude", label: `${toolLabel(name)} · ${m.split("/").slice(-2).join("/")}`, disk: true, callId: b.id });
+      else imageRefs.push(m);
+    }
+  }
   const rejected = !!rb && REJECT.test(result.trim());
   const call: ToolCall = {
     id: String(b.id ?? Math.random()), name, label: toolLabel(name), kind: kindOf(name), input, summary: summarize(name, input),
-    hasResult: !!rb, result, images, rejected,
+    hasResult: !!rb, result, images, imageRefs, rejected,
     error: !!rb && !rejected && (rb.is_error === true || /^<tool_use_error>/.test(result.trim())),
   };
   const f = input.file_path ?? input.notebook_path;
@@ -178,8 +209,18 @@ function finish(t: Turn) {
     if (c.error) failed++;
     if (c.rejected) rejected++;
     t.thumbs.push(...c.images);
+    t.missing.push(...c.imageRefs);
   }
-  t.thumbs = [...t.promptImages, ...t.thumbs];
+  /* one picture per file: a screenshot read twice, or matched from disk and also read, shows once */
+  const keep = new Set<string>();
+  t.thumbs = [...t.promptImages, ...t.thumbs].filter((im) => {
+    const k = im.disk ? im.src : im.src.length > 200 ? im.src.slice(-160) + im.src.length : im.src;
+    if (keep.has(k)) return false;
+    keep.add(k);
+    return true;
+  });
+  t.missing = [...new Map(t.missing.map((m) => [baseName(m), m])).values()];
+  for (const im of t.thumbs) im.turnId = t.id;
   t.files = [...files].sort((a, b) => b[1] - a[1]);
   const flags: Flag[] = [];
   if (failed) flags.push({ tone: "red", label: `${failed} failed call${failed > 1 ? "s" : ""}` });
@@ -208,7 +249,10 @@ function buildTurns(entries: E[], lane: Lane, ctx: Ctx): Turn[] {
     const ts = tsOf(e);
     const p = promptOf(e);
     if (p != null) {
-      const imgs = blocks(e.message?.content).map(imgOf).filter((x): x is Img => !!x);
+      const imgs: Img[] = blocks(e.message?.content)
+        .map(srcOf)
+        .filter((x): x is string => !!x)
+        .map((src, k) => ({ src, from: "you", label: `Your image ${k + 1}` }));
       t = newTurn(lane, `${lane}:${e.uuid}`, p, imgs, ts, e._o);
       turns.push(t);
       continue;
@@ -263,7 +307,8 @@ function makeBranch(kind: Branch["kind"], id: string, label: string, turns: Turn
   return b;
 }
 
-export function parseSession(inputs: Input[]): Session {
+/** disk: image files added alongside the session, by lower-case file name, as object URLs */
+export function parseSession(inputs: Input[], disk: Map<string, string> = new Map()): Session {
   const all: E[] = [];
   const seen = new Set<string>();
   const titles: string[] = [];
@@ -303,7 +348,7 @@ export function parseSession(inputs: Input[]): Session {
       if (b?.type === "tool_result" && b.tool_use_id) results.set(b.tool_use_id, { block: b, e });
       if (b?.type === "tool_use" && b.id) uses.set(b.id, tsOf(e));
     }
-  const ctx: Ctx = { results, agentCalls: [], uses };
+  const ctx: Ctx = { results, agentCalls: [], uses, disk };
 
   /* the main session: the sessionId with the most prompts */
   const side = all.filter((e) => e.isSidechain);
@@ -489,11 +534,24 @@ export function parseSession(inputs: Input[]): Session {
     amber: order.filter((t) => t.amber && !t.red).length,
     files: [...fileCount].sort((a, b) => b[1] - a[1]),
   };
+  const images = order.flatMap((t) => t.thumbs);
+  /* a file is missing only if no call anywhere opened it (a screenshot saved in one turn may be read in another) */
+  const opened = new Set<string>();
+  for (const t of order)
+    for (const it of t.items)
+      if (it.k === "tool" && it.call.images.length && it.call.input.file_path) opened.add(baseName(String(it.call.input.file_path)));
+  const missingAll = new Map<string, string>();
+  for (const t of order) {
+    t.missing = t.missing.filter((m) => !opened.has(baseName(m)));
+    for (const m of t.missing) if (!missingAll.has(baseName(m))) missingAll.set(baseName(m), m);
+  }
+  const missingFiles = [...missingAll.values()];
+  const missing = missingFiles.length;
   const times = order.flatMap((t) => [t.start, t.end]).filter(Number.isFinite);
   return {
     title: titles.at(-1) || turns[0]?.title || inputs[0]?.name || "Session",
     files: inputs.map((i) => i.name),
-    turns, order, byId, stats, warnings,
+    turns, order, byId, stats, warnings, images, missing, missingFiles,
     start: times.length ? Math.min(...times) : NaN,
     end: times.length ? Math.max(...times) : NaN,
   };

@@ -17,6 +17,10 @@ type Step =
   | ["agent", string, string, string, Step[], string]
   | ["todo", number]
   | ["reject", string]
+  /** Claude screenshots the app with Playwright, then opens the file to look at it */
+  | ["shot", string, Look]
+  /** Claude saves a screenshot and never opens it */
+  | ["saveshot", string]
   | ["interrupt"];
 type T = { p: string; s: Step[]; img?: boolean; gap?: number; rewind?: { p: string; s: Step[] } };
 
@@ -26,6 +30,21 @@ const SCREEN = (() => {
     .join("")}<circle cx="44" cy="268" r="26" fill="none" stroke="#d0453b" stroke-width="3"/></svg>`;
   return btoa(svg);
 })();
+
+type Look = { dark?: boolean; week?: boolean; empty?: boolean; grip?: boolean };
+/** A phone-sized mock of the Tally app, as the screenshots Claude takes along the way */
+function mock(l: Look) {
+  const bg = l.dark ? "#111113" : "#f4f4f2", card = l.dark ? "#1b1b1e" : "#ffffff", ink = l.dark ? "#ececea" : "#1b1b1d", line = l.dark ? "#2c2c30" : "#e2e2df", soft = l.dark ? "#3a3a40" : "#d6d6d2";
+  const names = [[150, 5], [118, 3], [176, 12], [96, 0], [134, 7]];
+  const rows = l.empty ? `<text x="195" y="250" text-anchor="middle" font-family="sans-serif" font-size="15" fill="${soft}">No habits yet.</text>` : names.map(([w, st], i) => {
+    const y = 96 + i * 84, done = i !== 3;
+    const week = l.week ? [...Array(7)].map((_, d) => `<rect x="${72 + d * 16}" y="${y + 40}" width="12" height="12" rx="2" fill="${(i * 3 + d) % 4 ? ink : soft}" opacity="${(i * 3 + d) % 4 ? 1 : .5}"/>`).join("") : "";
+    return `<rect x="16" y="${y}" width="358" height="72" rx="8" fill="${card}" stroke="${line}"/>${l.grip ? `<g fill="${soft}">${[0, 1, 2].map((k) => `<circle cx="30" cy="${y + 28 + k * 8}" r="1.6"/><circle cx="36" cy="${y + 28 + k * 8}" r="1.6"/>`).join("")}</g>` : ""}<rect x="${l.grip ? 46 : 32}" y="${y + 16}" width="22" height="22" rx="5" fill="${done ? ink : "none"}" stroke="${ink}" stroke-width="2"/><rect x="72" y="${y + 21}" width="${w}" height="10" rx="4" fill="${soft}"/><text x="352" y="${y + 32}" text-anchor="end" font-family="sans-serif" font-size="16" font-weight="600" fill="${ink}">${st}</text>${week}`;
+  }).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="390" height="560" viewBox="0 0 390 560"><rect width="390" height="560" fill="${bg}"/><text x="20" y="52" font-family="sans-serif" font-size="24" font-weight="700" fill="${ink}">Tally</text><rect x="16" y="68" width="358" height="1" fill="${line}"/>${rows}<rect x="16" y="508" width="358" height="40" rx="8" fill="${card}" stroke="${line}"/><text x="32" y="533" font-family="sans-serif" font-size="14" fill="${soft}">Add a habit</text></svg>`;
+  return btoa(svg);
+}
+const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="40" fill="#111"/><g fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"><path d="M56 60v72M80 60v72M104 60v72M128 60v72"/><path d="M44 120L148 72"/></g></svg>`;
 
 const APP0 = `import { useState } from "react";
 import { HabitList } from "./HabitList";
@@ -75,6 +94,7 @@ const SCRIPT: T[] = [
       ["edit", "tally/src/HabitList.tsx", `onChange={() => toggle(h.id)}`, `onChange={() => toggle(h.id, today())}`],
       ["edit", "tally/src/HabitList.tsx", `checked={h.days.includes(today)}`, `checked={h.days.includes(today())}`],
       ["bash", "cd tally && npm test -- HabitList", "Run HabitList tests", "PASS src/HabitList.test.tsx\n  ✓ toggles today on tap (24 ms)"],
+      ["shot", "checkboxes.png", {}],
       ["say", "The input was display:none, which iOS Safari won't toggle through its label. It's now visually hidden instead, and the test that reproduced it passes. I also fixed today being read as a value instead of called."],
     ],
   },
@@ -121,6 +141,8 @@ const SCRIPT: T[] = [
       ["write", "tally/src/Week.tsx", `import { dayKey } from "./date";\n\nexport function Week({ days }: { days: string[] }) {\n  const set = new Set(days);\n  const cells = [...Array(7)].map((_, i) => {\n    const d = new Date();\n    d.setDate(d.getDate() - 6 + i);\n    return set.has(dayKey(d));\n  });\n  return <div className="week">{cells.map((on, i) => <i key={i} className={on ? "on" : ""} />)}</div>;\n}`],
       ["edit", "tally/src/HabitList.tsx", `<span className="streak">{streak(h.days)}</span>`, `<span className="streak">{streak(h.days)}</span>\n          <Week days={h.days} />`],
       ["bash", "cd tally && npm run build", "Build", "✓ built in 402ms\ndist/assets/index.js  48.92 kB │ gzip: 16.10 kB"],
+      ["shot", "week.png", { week: true }],
+      ["saveshot", "week-desktop.png"],
       ["say", "The weekly view is seven plain divs, no library. Bundle back to 49 kB."],
     ],
   },
@@ -138,6 +160,7 @@ const SCRIPT: T[] = [
     s: [
       ["edit", "tally/src/main.tsx", `if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");\n`, ``],
       ["bash", "rm tally/public/sw.js", "Remove service worker", ""],
+      ["write", "tally/public/icon.svg", ICON_SVG],
       ["write", "tally/public/manifest.webmanifest", `{ "name": "Tally", "short_name": "Tally", "display": "standalone", "start_url": "/", "theme_color": "#111111", "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }] }`],
       ["edit", "tally/index.html", `<title>Tally</title>`, `<title>Tally</title>\n    <link rel="manifest" href="/manifest.webmanifest" />\n    <meta name="apple-mobile-web-app-capable" content="yes" />`],
       ["say", "Service worker removed. The manifest and iOS meta tags are in, so Tally can be added to the home screen."],
@@ -152,6 +175,7 @@ const SCRIPT: T[] = [
       ["edit", "tally/src/index.css", `.week i.on { background: #111; }`, `.week i.on { background: var(--ink); }`],
       ["edit", "tally/src/index.css", `.box { border: 2px solid #999; }`, `.box { border: 2px solid color-mix(in srgb, var(--ink) 40%, transparent); }`],
       ["bash", "cd tally && npm run build", "Build", "✓ built in 398ms"],
+      ["shot", "dark.png", { dark: true, week: true }],
       ["say", "Colours now come from two light-dark() tokens, and the week squares and checkbox borders mix from the ink colour."],
     ],
   },
@@ -166,6 +190,7 @@ const SCRIPT: T[] = [
       ["edit", "tally/src/HabitList.tsx", `<li key={h.id} onPointerDown={(e) => startDrag(e, h.id)}>`, `<li key={h.id}>\n          <span className="grip" onPointerDown={(e) => startDrag(e, h.id)} />`],
       ["bash", "cd tally && npm test", "Run all tests", "PASS 3 suites\nTests: 8 passed"],
       ["edit", "tally/src/HabitList.tsx", `className="grip"`, `className="grip" aria-label="Reorder"`],
+      ["shot", "grip.png", { week: true, grip: true }],
       ["say", "Rows reorder by dragging the grip, with pointer events so it works on touch. Dragging the whole row conflicted with the checkbox tap, so I moved it to a handle."],
     ],
   },
@@ -284,6 +309,24 @@ export function sampleSession(): Input[] {
         }
         case "todo": { const u = tu("TodoWrite", { todos: [...Array(s[1])].map((_, i) => ({ content: `Step ${i + 1}`, status: "pending" })) }); ass([u]); res(u, "Todos have been modified successfully."); break; }
         case "reject": { const u = tu("Bash", { command: s[1], description: "Force-push gh-pages" }); ass([u]); res(u, "The user doesn't want to proceed with this tool use. The tool use was rejected.", {}, true); break; }
+        case "shot": {
+          const file = `/work/shots/${s[1]}`;
+          const u = tu("Bash", { command: `node shoot.mjs --url http://localhost:5173 --out ${file} --size 390x560`, description: "Screenshot the app at phone size" });
+          ass([u]);
+          res(u, `Saved ${file}`, { toolUseResult: { stdout: `Saved ${file}`, stderr: "", interrupted: false } });
+          const r = tu("Read", { file_path: file });
+          ass([r]);
+          const data = mock(s[2]);
+          res(r, [{ type: "image", source: { type: "base64", media_type: "image/svg+xml", data } }], { toolUseResult: { type: "image", file: { base64: data, type: "image/svg+xml" } } });
+          break;
+        }
+        case "saveshot": {
+          const file = `/work/shots/${s[1]}`;
+          const u = tu("Bash", { command: `node shoot.mjs --url http://localhost:5173 --out ${file} --size 1280x800`, description: "Screenshot the app at desktop size" });
+          ass([u]);
+          res(u, `Saved ${file}`, { toolUseResult: { stdout: `Saved ${file}`, stderr: "", interrupted: false } });
+          break;
+        }
         case "interrupt": entry(out, { message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } }, side); break;
         case "agent": {
           const agentId = `a${(++agentN).toString(16)}${Math.floor(rnd() * 1e6).toString(16)}`;
@@ -306,6 +349,7 @@ export function sampleSession(): Input[] {
   const turns = [...SCRIPT];
   POLISH.forEach(([p, f, a, b], i) => {
     const s: Step[] = [["read", f], ["edit", f, a, b]];
+    if (i === 2) s.push(["shot", "empty.png", { empty: true }]);
     if (i === 3) s.push(["edit", f, b, b + "\n  letter-spacing: 0;"], ["edit", f, b + "\n  letter-spacing: 0;", b]);
     if (i % 3 === 1) s.push(["bash", "cd tally && npm test", "Run all tests", "PASS 4 suites\nTests: 11 passed"]);
     if (i === 5) s.push(["bash", "cd tally && npm run build", "Build", "src/HabitList.tsx(31,26): error TS2339: Property 'vibrate' does not exist on type 'never'.", true], ["edit", f, "navigator.vibrate?.(8)", "(navigator as Navigator).vibrate?.(8)"], ["bash", "cd tally && npm run build", "Build", "✓ built in 401ms"]);
