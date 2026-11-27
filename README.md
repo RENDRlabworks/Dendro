@@ -1,0 +1,66 @@
+# Dendro
+
+Dendro turns a Claude Code session file into a readable tree, so a long build can be reviewed afterwards: what Claude did, in what order, and where it went sideways.
+
+Everything happens in the browser. There is no server and no AI; files are parsed locally and never leave the page. The only thing stored is a short list of recently opened file names and dates (in `localStorage`).
+
+## Use it
+
+1. Find a session: `~/.claude/projects/<project>/<session-id>.jsonl`. If the session used subagents, they are in `~/.claude/projects/<project>/<session-id>/subagents/agent-*.jsonl`.
+2. Open Dendro and choose the files (the Files app on a phone), or drop the files or the whole session folder onto the page on a desktop. Pick the main file and its subagent files together.
+3. Read the spine. Each card is one of your turns: the first line of your message, counts of edits, commands and reads, files touched, duration, flags and image thumbnails.
+4. Press **Next flag** (or `F`, `Shift+F` to go back) to step through every flagged card, including those inside branches.
+5. Tap a card for the full turn: your message and images, Claude's replies, and each tool call as a row that opens to its input and output. Edits show as red and green diffs.
+
+| | Phone | Desktop |
+|---|---|---|
+| Spine | Vertical scroll, branch lanes indented under their card | Left to right, branches below their card |
+| Navigation | Scroll; the rail on the right edge | Drag or scroll to pan, pinch or `Ctrl` + wheel to zoom; the rail along the bottom |
+| Detail | Bottom sheet | Side panel |
+
+The rail has one tick per turn, with flagged turns in red or amber and the visible range shaded. Tap it to glide to a turn, or press and drag to scrub.
+
+Keys: `J` / `K` or arrows for next and previous turn, `F` for the next flag, `O` to open files, `Esc` to close the detail.
+
+## How a session is read
+
+- **Turns.** The main line is every non-sidechain entry in file order. A new card starts at each real user prompt (not tool results, meta messages, command output or caveats). Slash commands show as `/command args`.
+- **Rewinds.** When you edit an earlier message or restore a checkpoint, Claude Code keeps the old branch in the file. Dendro finds prompts that are not ancestors of the session's last message but fork off that ancestry, and hangs them (with everything after them) as a dashed side branch off the turn that replaced them.
+- **Subagents.** Sidechain entries, from the main file or from separate `agent-*.jsonl` files, are grouped by agent and hung off the Task or Agent call that started them (matched by agent id, then by prompt, then by time).
+- **Red flags.** Failed tool calls (`is_error`) and API or system errors.
+- **Amber flags.** Interrupted turns, tool calls you stopped or rejected, and any file edited 3 or more times in one turn.
+
+If the selected files hold more than one main session, Dendro shows the one with the most prompts and says so on the session card.
+
+Not supported: claude.ai conversation exports.
+
+## Develop
+
+```bash
+npm install
+npm run dev      # local dev server
+npm run build    # type check, then a single self-contained dist/index.html
+```
+
+The build inlines all code and styles into one HTML file, so `dist/index.html` can be opened from disk, sent to a phone, or hosted anywhere static. The only network request is the Host Grotesk font from Google Fonts, with a system font fallback.
+
+`Open a sample session` on the start screen loads a made-up habit-tracker build (`src/lib/sample.ts`) that exercises every feature: failed commands, an interrupted turn, repeated edits, two subagents in their own file, a rewound prompt and a pasted screenshot.
+
+### Layout
+
+```
+src/lib/parse.ts        .jsonl entries to turns, branches, flags and totals
+src/lib/diff.ts         line diffs for edits without a stored patch
+src/lib/sample.ts       the sample session, in the real file format
+src/lib/recent.ts       the recent-files list (names and dates only)
+src/components/App.tsx  loading, selection, flags, keys, header
+src/components/Views.tsx  the phone spine and the desktop board (pan and zoom)
+src/components/Cards.tsx  turn cards, branch lanes, the session card
+src/components/Rail.tsx   the minimap rail
+src/components/Detail.tsx the sheet / side panel with tool rows and diffs
+src/styles/             tokens (light and dark) and the stylesheet
+```
+
+## Design
+
+The look started from the uberdesigner **Atelier Agents** template (a dark AI agent node board) and was adapted to this brief: its card surfaces, hairline insets, tinted icon tiles, status pills, dot grid and panel layout are kept; its fixed 1440 × 1080 stage, scripted demo, photos and monospace type are dropped for a responsive spine, light and dark themes, a 6 px radius, denser cards, Host Grotesk only (system monospace appears only inside code and diffs), a muted blue accent for the spine and selection, and 150 ms fades and slides.

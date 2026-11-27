@@ -1,0 +1,500 @@
+/**
+ * Parses Claude Code session files (.jsonl, one JSON entry per line) into Dendro's tree, entirely in the browser.
+ *
+ * - The main line is every non-sidechain entry in file order, minus rewound work.
+ * - A rewind is a real user prompt that is not an ancestor of the session's last message but forks off that ancestry
+ *   (the user edited an earlier message, or restored a checkpoint). It and everything under it become a branch.
+ * - Subagents are sidechain entries (in the main file, or in their own agent-<id>.jsonl), grouped by agentId and hung
+ *   off the Task / Agent call that started them.
+ */
+import type { Branch, Flag, Hunk, Img, Lane, Session, Stats, ToolCall, ToolKind, Turn } from "./types";
+
+export type Input = { name: string; text: string };
+// Raw transcript entries are loosely typed by nature
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type E = any;
+
+const EDIT = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+const CMD = new Set(["Bash", "PowerShell"]);
+const READ = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead"]);
+const AGENT = new Set(["Task", "Agent"]);
+export const kindOf = (name: string): ToolKind =>
+  EDIT.has(name) ? "edit" : CMD.has(name) ? "command" : READ.has(name) ? "read" : AGENT.has(name) ? "agent" : "other";
+
+const tsOf = (e: E) => {
+  const v = Date.parse(e?.timestamp);
+  return Number.isFinite(v) ? v : NaN;
+};
+const blocks = (c: unknown): E[] => (Array.isArray(c) ? c : typeof c === "string" ? [{ type: "text", text: c }] : []);
+const textOf = (c: unknown) =>
+  blocks(c)
+    .filter((b) => b?.type === "text" && typeof b.text === "string")
+    .map((b) => b.text as string)
+    .join("\n");
+function imgOf(b: E): Img | null {
+  const s = b?.source;
+  if (b?.type !== "image" || !s) return null;
+  if (s.type === "base64" && s.data) return { src: `data:${s.media_type || "image/png"};base64,${s.data}` };
+  if (s.type === "url" && s.url) return { src: s.url };
+  return null;
+}
+const strip = (s: string) => s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+const firstLine = (s: unknown) =>
+  String(s ?? "")
+    .split("\n")
+    .map((l) => l.trim())
+    .find(Boolean) ?? "";
+export const shortPath = (p: unknown) => String(p ?? "").split(/[\\/]/).filter(Boolean).slice(-2).join("/");
+const INTERRUPT = /^\[Request interrupted by user/;
+const REJECT = /^The user doesn't want to proceed|\[Request interrupted by user for tool use\]/;
+
+/** The words of a real user prompt, or null if the entry is a tool result, meta, a caveat, command output… */
+function promptOf(e: E): string | null {
+  if (e.type === "attachment" && e.attachment?.type === "queued_command") {
+    const p = e.attachment.prompt;
+    const s = strip(typeof p === "string" ? p : textOf(p));
+    return s || null;
+  }
+  if (e.type !== "user" || e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly) return null;
+  const bs = blocks(e.message?.content);
+  if (bs.some((b) => b?.type === "tool_result")) return null;
+  const s = strip(textOf(e.message?.content));
+  const hasImg = bs.some((b) => b?.type === "image");
+  if (!s && !hasImg) return null;
+  if (INTERRUPT.test(s)) return null;
+  if (/^<(local-command-stdout|local-command-stderr|bash-stdout|bash-stderr|local-command-caveat)>/.test(s)) return null;
+  if (/^Caveat: The messages below were generated/.test(s)) return null;
+  const cmd = /<command-name>([\s\S]*?)<\/command-name>/.exec(s);
+  if (cmd) {
+    const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(s)?.[1]?.trim() ?? "";
+    const name = cmd[1].trim();
+    return `${name.startsWith("/") ? name : "/" + name}${args ? " " + args : ""}`;
+  }
+  const bash = /<bash-input>([\s\S]*?)<\/bash-input>/.exec(s);
+  if (bash) return "! " + bash[1].trim();
+  return s || "(image)";
+}
+
+function toolLabel(name: string) {
+  if (!name.startsWith("mcp__")) return name;
+  const [, server = "", ...rest] = name.split("__");
+  return `${server.replace(/^plugin_[^_]+_/, "").replace(/_/g, " ")} · ${rest.join("__")}`;
+}
+export function summarize(name: string, i: Record<string, unknown>): string {
+  switch (name) {
+    case "Bash":
+    case "PowerShell":
+      return String(i.description || firstLine(i.command));
+    case "Read":
+    case "Edit":
+    case "MultiEdit":
+    case "Write":
+      return shortPath(i.file_path);
+    case "NotebookEdit":
+    case "NotebookRead":
+      return shortPath(i.notebook_path);
+    case "Grep":
+      return `${i.pattern ?? ""}${i.path ? " in " + shortPath(i.path) : ""}`;
+    case "Glob":
+      return String(i.pattern ?? "");
+    case "LS":
+      return shortPath(i.path);
+    case "Task":
+    case "Agent":
+      return String(i.description || firstLine(i.prompt));
+    case "WebFetch":
+      return String(i.url ?? "");
+    case "WebSearch":
+      return String(i.query ?? "");
+    case "TodoWrite":
+      return `${Array.isArray(i.todos) ? i.todos.length : 0} todos`;
+  }
+  const v = Object.values(i).find((x) => typeof x === "string");
+  return v ? firstLine(v).slice(0, 140) : "";
+}
+
+type Result = { block: E; e: E };
+type Ctx = { results: Map<string, Result>; agentCalls: ToolCall[]; uses: Map<string, number> };
+
+function newTurn(lane: Lane, id: string, prompt: string, imgs: Img[], ts: number, order: number): Turn {
+  return {
+    id, n: 0, label: "", lane, prompt, title: firstLine(prompt) || "(no message)", promptImages: imgs, items: [],
+    start: ts, end: ts, calls: 0, edits: 0, commands: 0, reads: 0, agents: 0, files: [], flags: [], red: false,
+    amber: false, thumbs: [], branches: [], order,
+  };
+}
+
+function makeCall(b: E, e: E, ctx: Ctx): ToolCall {
+  const name = String(b.name ?? "tool");
+  const input = (b.input && typeof b.input === "object" ? b.input : {}) as Record<string, unknown>;
+  const r = ctx.results.get(b.id);
+  const rb = r?.block;
+  const images: Img[] = [];
+  let result = "";
+  if (rb) {
+    if (typeof rb.content === "string") result = rb.content;
+    else
+      for (const x of blocks(rb.content)) {
+        if (x?.type === "text") result += (result ? "\n" : "") + x.text;
+        const im = imgOf(x);
+        if (im) images.push(im);
+      }
+  }
+  const tur = r?.e?.toolUseResult;
+  const rejected = !!rb && REJECT.test(result.trim());
+  const call: ToolCall = {
+    id: String(b.id ?? Math.random()), name, label: toolLabel(name), kind: kindOf(name), input, summary: summarize(name, input),
+    hasResult: !!rb, result, images, rejected,
+    error: !!rb && !rejected && (rb.is_error === true || /^<tool_use_error>/.test(result.trim())),
+  };
+  const f = input.file_path ?? input.notebook_path;
+  if (call.kind === "edit" && f) call.file = String(f);
+  if (tur && typeof tur === "object") {
+    if (Array.isArray(tur.structuredPatch) && tur.structuredPatch.length)
+      call.patch = tur.structuredPatch.map((h: E): Hunk => ({ oldStart: h.oldStart ?? 0, newStart: h.newStart ?? 0, lines: h.lines ?? [] }));
+    if (typeof tur.agentId === "string") call.agentId = tur.agentId;
+    if (tur.interrupted === true && call.kind === "command") call.rejected = true;
+  }
+  const t0 = ctx.uses.get(call.id) ?? tsOf(e), t1 = tsOf(r?.e);
+  if (Number.isFinite(t0) && Number.isFinite(t1) && t1 >= t0) call.ms = t1 - t0;
+  if (call.kind === "agent") ctx.agentCalls.push(call);
+  return call;
+}
+
+function finish(t: Turn) {
+  const files = new Map<string, number>();
+  let failed = 0, rejected = 0, interrupted = false, api = 0;
+  for (const it of t.items) {
+    if (it.k === "note" && it.tone === "amber") interrupted = true;
+    if (it.k === "note" && it.tone === "red") api++;
+    if (it.k !== "tool") continue;
+    const c = it.call;
+    t.calls++;
+    if (c.kind === "edit") t.edits++;
+    else if (c.kind === "command") t.commands++;
+    else if (c.kind === "read") t.reads++;
+    else if (c.kind === "agent") t.agents++;
+    if (c.file) files.set(c.file, (files.get(c.file) ?? 0) + 1);
+    if (c.error) failed++;
+    if (c.rejected) rejected++;
+    t.thumbs.push(...c.images);
+  }
+  t.thumbs = [...t.promptImages, ...t.thumbs];
+  t.files = [...files].sort((a, b) => b[1] - a[1]);
+  const flags: Flag[] = [];
+  if (failed) flags.push({ tone: "red", label: `${failed} failed call${failed > 1 ? "s" : ""}` });
+  if (api) flags.push({ tone: "red", label: api > 1 ? `${api} errors` : "Error" });
+  if (interrupted) flags.push({ tone: "amber", label: "Interrupted" });
+  if (rejected) flags.push({ tone: "amber", label: `${rejected} stopped call${rejected > 1 ? "s" : ""}` });
+  for (const [f, n] of t.files) if (n >= 3) flags.push({ tone: "amber", label: `${shortPath(f).split("/").pop()} ×${n}`, file: f });
+  t.flags = flags;
+  t.red = flags.some((f) => f.tone === "red");
+  t.amber = flags.some((f) => f.tone === "amber");
+}
+
+/** Walks entries in order and cuts them into turns at each real user prompt */
+function buildTurns(entries: E[], lane: Lane, ctx: Ctx): Turn[] {
+  const turns: Turn[] = [];
+  let t: Turn | null = null;
+  const cur = (e: E) => {
+    if (!t) {
+      t = newTurn(lane, `${lane}:${e.uuid}`, "", [], tsOf(e), e._o);
+      t.title = lane === "agent" ? "Subagent" : "Continued session";
+      turns.push(t);
+    }
+    return t;
+  };
+  for (const e of entries) {
+    const ts = tsOf(e);
+    const p = promptOf(e);
+    if (p != null) {
+      const imgs = blocks(e.message?.content).map(imgOf).filter((x): x is Img => !!x);
+      t = newTurn(lane, `${lane}:${e.uuid}`, p, imgs, ts, e._o);
+      turns.push(t);
+      continue;
+    }
+    if (e.type === "user") {
+      const s = strip(textOf(e.message?.content));
+      if (e.isCompactSummary) cur(e).items.push({ k: "note", text: "Context compacted", tone: "quiet" });
+      else if (INTERRUPT.test(s)) cur(e).items.push({ k: "note", text: s.replace(/^\[|\]$/g, ""), tone: "amber" });
+    } else if (e.type === "assistant") {
+      const turn = cur(e);
+      const bs = blocks(e.message?.content);
+      for (const b of bs) {
+        if (b?.type === "text" && String(b.text ?? "").trim()) {
+          const text = String(b.text);
+          if (e.isApiErrorMessage || /^API Error/.test(text.trim())) turn.items.push({ k: "note", text: firstLine(text), tone: "red" });
+          else turn.items.push({ k: "text", text });
+        } else if (b?.type === "thinking" && String(b.thinking ?? "").trim()) turn.items.push({ k: "thinking", text: String(b.thinking) });
+        else if (b?.type === "tool_use") turn.items.push({ k: "tool", call: makeCall(b, e, ctx) });
+      }
+      if (e.error && !bs.length) turn.items.push({ k: "note", text: String(e.error), tone: "red" });
+    } else if (e.type === "system") {
+      if (e.subtype === "compact_boundary") cur(e).items.push({ k: "note", text: "Context compacted", tone: "quiet" });
+      else if (e.level === "error") cur(e).items.push({ k: "note", text: firstLine(e.content) || "System error", tone: "red" });
+    }
+    const turn: Turn | null = t;
+    if (turn && Number.isFinite(ts)) {
+      if (!Number.isFinite(turn.start)) turn.start = ts;
+      if (!(ts <= turn.end)) turn.end = ts;
+    }
+  }
+  turns.forEach(finish);
+  return turns;
+}
+
+const sum = (ts: Turn[], k: "calls" | "edits" | "commands" | "reads" | "agents") => ts.reduce((a, t) => a + t[k], 0);
+const dur = (ms: number) => {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+};
+
+function makeBranch(kind: Branch["kind"], id: string, label: string, turns: Turn[], parent: Turn): Branch {
+  const calls = sum(turns, "calls");
+  const span = Math.max(0, (turns.at(-1)?.end ?? 0) - (turns[0]?.start ?? 0));
+  const sub = kind === "rewind"
+    ? `${turns.length} turn${turns.length === 1 ? "" : "s"} · ${calls} calls`
+    : `${calls} call${calls === 1 ? "" : "s"}${Number.isFinite(span) && span > 0 ? " · " + dur(span) : ""}`;
+  const b: Branch = { id, kind, label, sub, turns, parentId: parent.id, red: turns.some((t) => t.red), amber: turns.some((t) => t.amber) };
+  for (const t of turns) {
+    t.parentId = parent.id;
+    t.branchId = id;
+  }
+  return b;
+}
+
+export function parseSession(inputs: Input[]): Session {
+  const all: E[] = [];
+  const seen = new Set<string>();
+  const titles: string[] = [];
+  const warnings: string[] = [];
+  let bad = 0, o = 0;
+  for (const f of inputs) {
+    const fileAgent = /agent-([\w-]+)\.jsonl?$/i.exec(f.name)?.[1];
+    for (const line of f.text.split("\n")) {
+      const s = line.trim();
+      if (!s) continue;
+      let d: E;
+      try {
+        d = JSON.parse(s);
+      } catch {
+        bad++;
+        continue;
+      }
+      if (!d || typeof d !== "object") continue;
+      if (d.type === "ai-title" && d.aiTitle) titles.push(String(d.aiTitle));
+      if (d.type === "summary" && d.summary) titles.push(String(d.summary));
+      if (!d.uuid || seen.has(d.uuid)) continue;
+      seen.add(d.uuid);
+      d._o = o++;
+      if (fileAgent) {
+        d.isSidechain = true;
+        d.agentId ??= fileAgent;
+      }
+      all.push(d);
+    }
+  }
+  if (bad) warnings.push(`${bad} line${bad > 1 ? "s" : ""} could not be read`);
+
+  const results = new Map<string, Result>();
+  const uses = new Map<string, number>();
+  for (const e of all)
+    for (const b of blocks(e.message?.content)) {
+      if (b?.type === "tool_result" && b.tool_use_id) results.set(b.tool_use_id, { block: b, e });
+      if (b?.type === "tool_use" && b.id) uses.set(b.id, tsOf(e));
+    }
+  const ctx: Ctx = { results, agentCalls: [], uses };
+
+  /* the main session: the sessionId with the most prompts */
+  const side = all.filter((e) => e.isSidechain);
+  let main = all.filter((e) => !e.isSidechain);
+  const bySession = new Map<string, E[]>();
+  for (const e of main) {
+    const k = e.sessionId ?? "";
+    if (!bySession.has(k)) bySession.set(k, []);
+    bySession.get(k)!.push(e);
+  }
+  if (bySession.size > 1) {
+    const score = (es: E[]) => es.filter((e) => promptOf(e) != null).length;
+    const groups = [...bySession.values()].sort((a, b) => score(b) - score(a));
+    main = groups[0];
+    warnings.push(`${groups.length - 1} other session${groups.length > 2 ? "s" : ""} in these files were left out; open ${groups.length > 2 ? "them" : "it"} on ${groups.length > 2 ? "their" : "its"} own`);
+  }
+
+  /* rewinds: prompts that fork off the ancestry of the last message */
+  const by = new Map<string, E>(main.map((e) => [e.uuid, e]));
+  const parentOf = (e: E): E | undefined => {
+    const p = e.parentUuid ?? e.logicalParentUuid;
+    return p ? by.get(p) : undefined;
+  };
+  const A = new Set<string>();
+  const leaf = [...main].reverse().find((e) => e.type === "user" || e.type === "assistant");
+  for (let c = leaf, g = 0; c && !A.has(c.uuid) && g < 1e7; c = parentOf(c), g++) A.add(c.uuid);
+  const children = new Map<string, E[]>();
+  for (const e of main) {
+    const p = e.parentUuid ?? e.logicalParentUuid;
+    if (!p) continue;
+    if (!children.has(p)) children.set(p, []);
+    children.get(p)!.push(e);
+  }
+  /** Does this entry's ancestry meet the main line (a real fork), as opposed to a broken or separate chain? */
+  const meets = new Map<string, boolean>();
+  const meetsA = (e: E): boolean => {
+    const path: E[] = [];
+    let c: E | undefined = e, r = false;
+    while (c) {
+      if (A.has(c.uuid)) { r = true; break; }
+      const m = meets.get(c.uuid);
+      if (m != null) { r = m; break; }
+      path.push(c);
+      c = parentOf(c);
+      if (path.length > 1e6) break;
+    }
+    for (const x of path) meets.set(x.uuid, r);
+    return r;
+  };
+  const abandoned = new Set<string>();
+  const roots: E[] = [];
+  for (const e of main) {
+    if (A.has(e.uuid) || abandoned.has(e.uuid) || promptOf(e) == null || !leaf || e._o > leaf._o) continue;
+    if (!meetsA(e)) continue;
+    roots.push(e);
+    const stack = [e];
+    while (stack.length) {
+      const x = stack.pop()!;
+      if (abandoned.has(x.uuid) || A.has(x.uuid)) continue;
+      abandoned.add(x.uuid);
+      stack.push(...(children.get(x.uuid) ?? []));
+    }
+  }
+
+  const turns = buildTurns(main.filter((e) => !abandoned.has(e.uuid)), "main", ctx);
+  turns.forEach((t, i) => {
+    t.n = i + 1;
+    t.label = String(i + 1);
+  });
+
+  /* rewind branches hang off the first main turn after them (the one that replaced them) */
+  let rw = 0;
+  for (const r of roots) {
+    const ids = new Set<string>();
+    const stack = [r];
+    while (stack.length) {
+      const x = stack.pop()!;
+      if (ids.has(x.uuid)) continue;
+      ids.add(x.uuid);
+      stack.push(...(children.get(x.uuid) ?? []));
+    }
+    const es = main.filter((e) => ids.has(e.uuid));
+    const bt = buildTurns(es, "rewind", ctx);
+    if (!bt.length || !turns.length) continue;
+    const parent = turns.find((t) => t.order > r._o) ?? turns[turns.length - 1];
+    rw++;
+    const k = parent.branches.filter((b) => b.kind === "rewind").length + 1;
+    bt.forEach((t, i) => {
+      t.n = parent.n;
+      t.label = `${parent.n}·R${k}${bt.length > 1 ? "." + (i + 1) : ""}`;
+    });
+    parent.branches.push(makeBranch("rewind", `rw:${r.uuid}`, bt.length > 1 ? `Rewound · ${bt.length} turns` : "Rewound", bt, parent));
+  }
+
+  /* subagents: group sidechain entries, then hang each group off the call that started it */
+  const sideBy = new Map<string, E>(side.map((e) => [e.uuid, e]));
+  const rootKey = new Map<string, string>();
+  const keyOf = (e: E): string => {
+    if (e.agentId) return String(e.agentId);
+    const path: E[] = [];
+    let c: E | undefined = e, k = "";
+    while (c) {
+      const m = rootKey.get(c.uuid);
+      if (m) { k = m; break; }
+      path.push(c);
+      const p: E | undefined = c.parentUuid ? sideBy.get(c.parentUuid) : undefined;
+      if (!p) { k = c.uuid; break; }
+      c = p;
+    }
+    for (const x of path) rootKey.set(x.uuid, k);
+    return k;
+  };
+  const groups = new Map<string, E[]>();
+  for (const e of side) {
+    const k = keyOf(e);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(e);
+  }
+  const agentTurns = new Map<string, Turn[]>();
+  for (const [k, es] of groups) {
+    const bt = buildTurns(es, "agent", ctx);
+    if (bt.length) agentTurns.set(k, bt);
+  }
+  const owner = new Map<string, Turn>();
+  const allMain = [...turns, ...turns.flatMap((t) => t.branches.flatMap((b) => b.turns))];
+  for (const t of allMain) for (const it of t.items) if (it.k === "tool" && it.call.kind === "agent") owner.set(it.call.id, t);
+  const unused = new Set(agentTurns.keys());
+  const link = (call: ToolCall, key: string) => {
+    const bt = agentTurns.get(key)!;
+    const t = owner.get(call.id)!;
+    const main = t.lane === "main" ? t : (turns.find((x) => x.id === t.parentId) ?? t);
+    const n = main.branches.filter((b) => b.kind === "agent").length;
+    const letter = n < 26 ? String.fromCharCode(65 + n) : `A${n}`;
+    bt.forEach((x, i) => {
+      x.n = main.n;
+      x.label = `${main.n}·${letter}${bt.length > 1 ? "." + (i + 1) : ""}`;
+      if (x.title === "Subagent" || i === 0) x.title = String(call.input.description || x.title);
+    });
+    const type = String(call.input.subagent_type || "Subagent");
+    const br = makeBranch("agent", `ag:${key}`, `${type} · ${call.summary || "subagent"}`, bt, t);
+    t.branches.push(br);
+    call.branchId = br.id;
+    unused.delete(key);
+  };
+  for (const c of ctx.agentCalls) if (c.agentId && unused.has(c.agentId) && owner.has(c.id)) link(c, c.agentId);
+  for (const c of ctx.agentCalls) {
+    if (c.branchId || !owner.has(c.id)) continue;
+    const want = String(c.input.prompt ?? "").trim();
+    const k = [...unused].find((k) => agentTurns.get(k)![0].prompt.trim() === want && want);
+    if (k) link(c, k);
+  }
+  for (const k of [...unused]) {
+    const bt = agentTurns.get(k)!;
+    if (!turns.length) break;
+    const s = bt[0].start;
+    const parent = [...turns].reverse().find((t) => t.start <= s) ?? turns[0];
+    bt.forEach((x) => {
+      x.n = parent.n;
+      x.label = `${parent.n}·S`;
+    });
+    parent.branches.push(makeBranch("agent", `ag:${k}`, "Subagent", bt, parent));
+  }
+  for (const t of turns) t.branches.sort((a, b) => (a.turns[0]?.start ?? 0) - (b.turns[0]?.start ?? 0));
+
+  /* reading order, lookup, totals */
+  const order: Turn[] = [];
+  for (const t of turns) {
+    order.push(t);
+    for (const b of t.branches) order.push(...b.turns);
+  }
+  const byId = new Map(order.map((t) => [t.id, t]));
+  const fileCount = new Map<string, number>();
+  for (const t of order) for (const [f, n] of t.files) fileCount.set(f, (fileCount.get(f) ?? 0) + n);
+  const stats: Stats = {
+    turns: turns.length,
+    calls: sum(order, "calls"),
+    edits: sum(order, "edits"),
+    commands: sum(order, "commands"),
+    reads: sum(order, "reads"),
+    agents: turns.reduce((a, t) => a + t.branches.filter((b) => b.kind === "agent").length, 0),
+    rewinds: rw,
+    red: order.filter((t) => t.red).length,
+    amber: order.filter((t) => t.amber && !t.red).length,
+    files: [...fileCount].sort((a, b) => b[1] - a[1]),
+  };
+  const times = order.flatMap((t) => [t.start, t.end]).filter(Number.isFinite);
+  return {
+    title: titles.at(-1) || turns[0]?.title || inputs[0]?.name || "Session",
+    files: inputs.map((i) => i.name),
+    turns, order, byId, stats, warnings,
+    start: times.length ? Math.min(...times) : NaN,
+    end: times.length ? Math.max(...times) : NaN,
+  };
+}

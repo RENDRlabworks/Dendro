@@ -1,0 +1,65 @@
+/* VOICE work: a quiet review tool
+   IDEA Atelier Agents' node board, turned into a session's spine: cards on a line, branches hanging below
+   PICTURE the spine itself, with the minimap rail as its signature
+   COLOUR neutral greys, one muted blue for the spine and selection, red and amber only for flags
+   TYPE Host Grotesk throughout; system monospace only inside code and diffs
+   LAYOUT desktop: a left-to-right board under a slim header, detail as a side panel; phone: a vertical spine, detail as a sheet */
+:root {
+  color-scheme: light dark;
+  --ui: "Host Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --code: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --r: 6px;
+  --r-sm: 4px;
+  --fast: 150ms;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+
+  --bg: light-dark(#f3f3f2, #09090a);
+  --bg-lift: light-dark(#f8f8f7, #111113);
+  --card: light-dark(#ffffff, #161618);
+  --card-a: light-dark(#ffffff, #18181a);
+  --card-b: light-dark(#fcfcfb, #131315);
+  --panel: light-dark(#ffffff, #141416);
+  --well: light-dark(#f5f5f4, #1c1c1f);
+  --t1: light-dark(#18181a, #ededec);
+  --t2: light-dark(#56565c, rgba(237, 237, 236, .62));
+  --t3: light-dark(#85858c, rgba(237, 237, 236, .42));
+  --ln: light-dark(rgba(20, 20, 26, .10), rgba(255, 255, 255, .08));
+  --ln2: light-dark(rgba(20, 20, 26, .17), rgba(255, 255, 255, .14));
+  --dot: light-dark(rgba(20, 20, 26, .09), rgba(255, 255, 255, .07));
+  --hover: light-dark(rgba(20, 20, 26, .035), rgba(255, 255, 255, .035));
+
+  --ac: light-dark(#4c6a96, #86a3cc);
+  --ac-line: light-dark(rgba(76, 106, 150, .55), rgba(134, 163, 204, .5));
+  --ac-soft: light-dark(rgba(76, 106, 150, .10), rgba(134, 163, 204, .13));
+  --red: light-dark(#c2413a, #ff7f74);
+  --red-soft: light-dark(rgba(194, 65, 58, .09), rgba(255, 127, 116, .11));
+  --red-line: light-dark(rgba(194, 65, 58, .38), rgba(255, 127, 116, .4));
+  --am: light-dark(#a8670c, #ffb547);
+  --am-soft: light-dark(rgba(214, 140, 30, .12), rgba(255, 181, 71, .11));
+  --am-line: light-dark(rgba(190, 120, 20, .4), rgba(255, 181, 71, .38));
+
+  --add: light-dark(#e6f4ea, rgba(127, 227, 181, .09));
+  --add-t: light-dark(#1d6a37, #a9efce);
+  --del: light-dark(#fbe9e7, rgba(255, 127, 116, .10));
+  --del-t: light-dark(#9d3129, #ffb3aa);
+
+  /* tool tints (Atelier's tile palette, quieter in light) */
+  --ti-edit: light-dark(rgba(110, 90, 200, .10), rgba(160, 140, 255, .16));
+  --ti-edit-f: light-dark(#5d4bb0, #c9bdff);
+  --ti-cmd: light-dark(rgba(220, 120, 70, .11), rgba(255, 160, 120, .14));
+  --ti-cmd-f: light-dark(#a24f22, #ffc5a8);
+  --ti-read: light-dark(rgba(60, 120, 200, .10), rgba(120, 180, 255, .14));
+  --ti-read-f: light-dark(#2f63a3, #b6d4ff);
+  --ti-agent: light-dark(rgba(40, 150, 100, .10), rgba(127, 227, 181, .12));
+  --ti-agent-f: light-dark(#1f7a52, #a9efce);
+  --ti-web: light-dark(rgba(190, 150, 20, .12), rgba(255, 220, 120, .12));
+  --ti-web-f: light-dark(#86650a, #ffe3a0);
+  --ti-other: light-dark(rgba(20, 20, 26, .06), rgba(255, 255, 255, .08));
+  --ti-other-f: light-dark(#505057, #d8d8d6);
+
+  --shadow: light-dark(0 1px 2px rgba(20, 20, 26, .05), 0 8px 20px rgba(0, 0, 0, .3));
+  --shadow-up: light-dark(0 -10px 40px rgba(20, 20, 26, .14), 0 -20px 60px rgba(0, 0, 0, .55));
+  --scrim: light-dark(rgba(20, 20, 24, .22), rgba(4, 4, 5, .6));
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
