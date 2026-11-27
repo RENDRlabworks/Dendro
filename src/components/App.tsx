@@ -7,6 +7,7 @@ import type { Img, Session, Turn } from "../lib/types";
 import { clamp, cx, dur } from "../lib/format";
 import { Detail } from "./Detail";
 import { Gallery, ImageCtx, Lightbox } from "./Gallery";
+import { LineCtx } from "./LineCtx";
 import { Icon } from "./Icon";
 import { Rail } from "./Rail";
 import { DeskBoard, PhoneSpine, type ViewApi } from "./Views";
@@ -82,7 +83,7 @@ export function App() {
         if (!raw.current) throw new Error("Open a session file first, then add its images.");
         for (const f of imgs) disk.current.set(f.name.toLowerCase(), URL.createObjectURL(f));
         const before = s?.missing ?? 0;
-        const next = parseSession(raw.current.inputs, disk.current);
+        const next = parseSession(raw.current.inputs, disk.current, s?.mainSession);
         next.sample = raw.current.sample;
         setS(next);
         const found = before - next.missing;
@@ -227,6 +228,24 @@ export function App() {
     setClosing(false);
     go(id);
   }, [go]);
+  /* read another session in these files (a fork) as the main line; land on the turn where the lines part */
+  const lineApi = useMemo(() => ({
+    follow: (sid: string) => {
+      if (!raw.current) return;
+      const next = parseSession(raw.current.inputs, disk.current, sid);
+      next.sample = raw.current.sample;
+      const fork = next.turns.find((t) => t.branches.some((b) => b.kind === "fork"));
+      const lane = fork?.branches.find((b) => b.kind === "fork");
+      setS(next);
+      setOpen(false);
+      setGallery(false);
+      setExpanded(new Set(lane ? [lane.id] : []));
+      if (fork) {
+        setSelId(fork.id);
+        pend.current = { id: fork.id, smooth: false };
+      } else setSelId(null);
+    },
+  }), []);
   const imageApi = useMemo(() => ({
     open: (im: Img) => {
       const i = s ? s.images.indexOf(im) : -1;
@@ -303,6 +322,7 @@ export function App() {
     );
 
   return (
+    <LineCtx.Provider value={lineApi}>
     <ImageCtx.Provider value={imageApi}>
     <div className={cx("app", mobile ? "is-phone" : "is-desk")}>
       {picker}
@@ -366,6 +386,7 @@ export function App() {
       {dragOver && <DropHint />}
     </div>
     </ImageCtx.Provider>
+    </LineCtx.Provider>
   );
 }
 

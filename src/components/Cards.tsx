@@ -4,6 +4,7 @@ import type { Branch, Session, Turn } from "../lib/types";
 import { base, clock, cx, day, dur } from "../lib/format";
 import { Icon, Tile } from "./Icon";
 import { useImages } from "./Gallery";
+import { useLines } from "./LineCtx";
 
 export type Pick = (id: string, open?: boolean) => void;
 
@@ -37,6 +38,12 @@ export const Card = memo(function Card({ t, sel, onPick }: { t: Turn; sel: boole
         <span className="c-n">{t.label}</span>
         <span className="c-title">{t.title}</span>
       </div>
+      {t.outcome && (
+        <div className="c-out" title={t.outcome}>
+          <Icon k="reply" size={12} />
+          <span>{t.outcome}</span>
+        </div>
+      )}
       <div className="c-meta">
         <Count k="edit" n={t.edits} label="edits" />
         <Count k="command" n={t.commands} label="commands" />
@@ -55,15 +62,20 @@ export const Card = memo(function Card({ t, sel, onPick }: { t: Turn; sel: boole
           {more > 0 && <span className="fmore">+{more}</span>}
         </div>
       )}
-      {flags.length > 0 && (
+      {(flags.length > 0 || t.retries > 0) && (
         <div className="c-flags">
           {flags.slice(0, 4).map((f) => (
-            <span className={`pill ${f.tone}`} key={f.label}>
+            <span className={`pill ${f.tone}`} key={f.label} title={f.detail}>
               <i />
               {f.label}
             </span>
           ))}
           {flags.length > 4 && <span className="pill">+{flags.length - 4}</span>}
+          {t.retries > 0 && (
+            <span className="pill quiet" title="Failed, then fixed later in the same turn">
+              {t.retries} retr{t.retries === 1 ? "y" : "ies"}
+            </span>
+          )}
         </div>
       )}
       {t.thumbs.length > 0 && (
@@ -88,10 +100,11 @@ export const Card = memo(function Card({ t, sel, onPick }: { t: Turn; sel: boole
 export const LaneView = memo(function LaneView({
   b, open, selId, onToggle, onPick,
 }: { b: Branch; open: boolean; selId: string | null; onToggle: (id: string) => void; onPick: Pick }) {
+  const lines = useLines();
   return (
     <div className={cx("lane", b.kind, open && "open")}>
-      <button type="button" className="lane-tog" onClick={() => onToggle(b.id)} aria-expanded={open}>
-        <Tile k={b.kind === "agent" ? "agent" : "rewind"} kind={b.kind === "agent" ? "agent" : "rewind"} size={18} />
+      <button type="button" className="lane-tog" onClick={() => onToggle(b.id)} aria-expanded={open} title={`${b.label} · ${b.sub}`}>
+        <Tile k={b.kind} kind={b.kind} size={18} />
         <span className="lane-l">{b.label}</span>
         <span className="lane-m">{b.sub}</span>
         {b.red ? <i className="fd red" /> : b.amber ? <i className="fd amber" /> : null}
@@ -99,6 +112,12 @@ export const LaneView = memo(function LaneView({
       </button>
       {open && (
         <div className="lane-body">
+          {b.kind === "fork" && b.sessionId != null && (
+            <button type="button" className="follow" onClick={() => lines.follow(b.sessionId!)}>
+              Follow this line
+              <Icon k="chev" size={12} />
+            </button>
+          )}
           {b.turns.map((t) => (
             <Card key={t.id} t={t} sel={selId === t.id} onPick={onPick} />
           ))}
@@ -130,6 +149,7 @@ export const Row = memo(function Row({
 export function SessionCard({ s, onJumpFlag }: { s: Session; onJumpFlag: (tone: "red" | "amber") => void }) {
   const st = s.stats;
   const img = useImages();
+  const lines = useLines();
   const span = s.end - s.start;
   return (
     <div className="row src">
@@ -151,7 +171,7 @@ export function SessionCard({ s, onJumpFlag }: { s: Session; onJumpFlag: (tone: 
           <div><b>{st.edits}</b><span>edits</span></div>
           <div><b>{st.commands}</b><span>commands</span></div>
           <div><b>{st.reads}</b><span>reads</span></div>
-          <div><b>{st.agents + st.rewinds}</b><span>branches</span></div>
+          <div><b>{st.agents + st.rewinds + st.forks}</b><span>branches</span></div>
         </div>
         <div className="s-flags">
           <button type="button" className="pill red" disabled={!st.red} onClick={() => onJumpFlag("red")}>
@@ -161,6 +181,18 @@ export function SessionCard({ s, onJumpFlag }: { s: Session; onJumpFlag: (tone: 
             <i />{st.amber} to check
           </button>
         </div>
+        {s.lines.length > 1 && (
+          <div className="s-lines">
+            <span className="k">{s.lines.length} lines in these files</span>
+            {s.lines.map((l) => (
+              <button type="button" key={l.sessionId} className={cx("s-line", l.main && "on")} disabled={l.main} onClick={() => lines.follow(l.sessionId)}>
+                <Icon k={l.main ? "turn" : "fork"} size={13} />
+                <span className="s-lt">{l.title}</span>
+                <span className="s-lm">{l.main ? "Following" : `${l.turns} turns · Follow`}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {(s.images.length > 0 || s.missing > 0) && (
           <button type="button" className="s-imgs" onClick={img.gallery}>
             <span className="s-stack">

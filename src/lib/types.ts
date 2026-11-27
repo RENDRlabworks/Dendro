@@ -48,8 +48,9 @@ export type Item =
   | { k: "tool"; call: ToolCall }
   | { k: "note"; text: string; tone: Tone | "quiet" };
 
-export type Flag = { tone: Tone; label: string; file?: string };
-export type Lane = "main" | "agent" | "rewind";
+/** file: the flag is about one file edited over and over; detail: a longer note, such as your words that pushed back */
+export type Flag = { tone: Tone; label: string; file?: string; detail?: string };
+export type Lane = "main" | "agent" | "rewind" | "fork";
 
 export type Turn = {
   id: string;
@@ -60,6 +61,8 @@ export type Turn = {
   lane: Lane;
   prompt: string;
   title: string;
+  /** The opening of Claude's last reply in the turn: what it says it did */
+  outcome: string;
   promptImages: Img[];
   items: Item[];
   start: number;
@@ -72,6 +75,8 @@ export type Turn = {
   /** Files written or edited, with how many times, most first */
   files: [string, number][];
   flags: Flag[];
+  /** Calls that failed and were then fixed in the same turn (normal work, not a flag) */
+  retries: number;
   red: boolean;
   amber: boolean;
   /** Every image in the turn, yours first, then Claude's in order */
@@ -89,7 +94,9 @@ export type Turn = {
 
 export type Branch = {
   id: string;
-  kind: "agent" | "rewind";
+  kind: "agent" | "rewind" | "fork";
+  /** For forks: the other session's id, so it can be followed as the main line */
+  sessionId?: string;
   label: string;
   sub: string;
   turns: Turn[];
@@ -106,6 +113,7 @@ export type Stats = {
   reads: number;
   agents: number;
   rewinds: number;
+  forks: number;
   red: number;
   amber: number;
   files: [string, number][];
@@ -122,6 +130,9 @@ export type Session = {
   end: number;
   stats: Stats;
   warnings: string[];
+  /** The session being followed as the main line, and every line (session) these files hold */
+  mainSession: string;
+  lines: { sessionId: string; title: string; turns: number; start: number; main: boolean }[];
   /** Every image in reading order */
   images: Img[];
   /** How many mentioned image files are not in the session (and were not added from disk) */

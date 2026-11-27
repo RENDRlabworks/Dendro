@@ -228,14 +228,14 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo 
   }, [t.id]);
   const parent = t.parentId ? s.byId.get(t.parentId) : null;
   const branch = parent?.branches.find((b) => b.id === t.branchId);
-  const head = t.lane === "main" ? `Turn ${t.n}` : branch?.label ?? (t.lane === "agent" ? "Subagent" : "Rewound");
+  const head = t.lane === "main" ? `Turn ${t.n}` : branch?.label ?? (t.lane === "agent" ? "Subagent" : t.lane === "fork" ? "Fork" : "Rewound");
   const d = dur(t.end - t.start);
 
   return (
     <aside className={cx("detail", mobile ? "sheet" : "side", closing && "closing")} aria-label={head}>
       {mobile && <button type="button" className="grab" onClick={onClose} aria-label="Close" />}
       <div className="dt-head">
-        <Tile k={t.lane === "agent" ? "agent" : t.lane === "rewind" ? "rewind" : "turn"} kind={t.lane === "main" ? "turn" : t.lane === "agent" ? "agent" : "rewind"} size={30} />
+        <Tile k={t.lane === "main" ? "turn" : t.lane} kind={t.lane === "main" ? "turn" : t.lane} size={30} />
         <div className="dt-tt">
           <b>{head}</b>
           <span>
@@ -282,8 +282,19 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo 
               <span className="k">Flags</span>
               <span className="v files">
                 {t.flags.map((f) => (
-                  <span className={`pill ${f.tone}`} key={f.label}><i />{f.label}</span>
+                  <span className={`pill ${f.tone}`} key={f.label} title={f.detail}><i />{f.label}</span>
                 ))}
+                {t.flags.filter((f) => f.detail && f.label === "You pushed back").map((f) => (
+                  <small className="quote" key="q">Your next message: “{f.detail}”</small>
+                ))}
+              </span>
+            </div>
+          )}
+          {t.retries > 0 && (
+            <div className="dr">
+              <span className="k">Retries</span>
+              <span className="v">
+                {t.retries} call{t.retries === 1 ? "" : "s"} failed, then worked later in the turn
               </span>
             </div>
           )}
@@ -293,7 +304,7 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo 
               <span className="v files">
                 {t.branches.map((b) => (
                   <button type="button" key={b.id} className={cx("pill", "btn", b.red ? "red" : b.amber && "amber")} onClick={() => onBranch(b.id)}>
-                    <Icon k={b.kind === "agent" ? "agent" : "rewind"} size={12} />
+                    <Icon k={b.kind} size={12} />
                     {b.label}
                   </button>
                 ))}

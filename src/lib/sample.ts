@@ -247,6 +247,7 @@ const POLISH: [string, string, string, string][] = [
   ["Cap habit names at 40 characters.", "tally/src/AddHabit.tsx", "<input value={name}", "<input maxLength={40} value={name}"],
   ["Add a subtle haptic when a habit is ticked on phones.", "tally/src/HabitList.tsx", "toggle(h.id, today())", "toggle(h.id, today());\n            navigator.vibrate?.(8)"],
   ["Round the week squares slightly.", "tally/src/index.css", ".week i {", ".week i {\n  border-radius: 2px;"],
+  ["Still not rounded in Safari. Fix it properly this time.", "tally/src/index.css", ".week i {\n  border-radius: 2px;", ".week i {\n  border-radius: 2px;\n  -webkit-appearance: none;\n  overflow: hidden;"],
   ["Sort finished habits to the bottom of the list.", "tally/src/App.tsx", "habits={habits}", "habits={sortDone(habits)}"],
 ];
 
@@ -257,7 +258,7 @@ export function sampleSession(): Input[] {
   let n = 0;
   const id = () => `s${(++n).toString(36).padStart(5, "0")}-${Math.floor(rnd() * 1e8).toString(36)}`;
   const main: object[] = [], agents: object[] = [];
-  const sid = "sample-tally-0001";
+  let sid = "sample-tally-0001";
   let parent: string | null = null;
 
   const entry = (out: object[], o: Record<string, unknown>, side?: { agentId: string; parent: { v: string | null } }) => {
@@ -343,8 +344,8 @@ export function sampleSession(): Input[] {
     }
   };
 
-  const prompt = (p: string, img?: boolean) =>
-    entry(main, { message: { role: "user", content: img ? [{ type: "text", text: p }, { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: SCREEN } }] : p } });
+  const prompt = (p: string, img?: boolean, out: object[] = main) =>
+    entry(out, { message: { role: "user", content: img ? [{ type: "text", text: p }, { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: SCREEN } }] : p } });
 
   const turns = [...SCRIPT];
   POLISH.forEach(([p, f, a, b], i) => {
@@ -357,7 +358,9 @@ export function sampleSession(): Input[] {
     turns.splice(9 + i, 0, { p, s });
   });
 
+  const marks: number[] = [];
   for (const tr of turns) {
+    marks.push(main.length);
     t += 30_000 + rnd() * 240_000;
     if (tr.rewind) {
       const fork: string | null = parent;
@@ -371,9 +374,42 @@ export function sampleSession(): Input[] {
   }
   main.push({ type: "ai-title", aiTitle: "Tally habit tracker build", sessionId: sid });
 
+  /* a fork made later with --fork-session after the dark-mode turn: the history is copied into a new session (here
+     with new message ids, to exercise matching by content) and then goes its own way */
+  const dark = turns.findIndex((x) => x.p.startsWith("Dark mode"));
+  const cut = marks[dark + 1];
+  const forkSid = "sample-tally-fork-0002";
+  const ids = new Map<string, string>();
+  const fork: object[] = (main.slice(0, cut) as Record<string, unknown>[]).map((e) => {
+    const nu = "f" + String(e.uuid).slice(1);
+    ids.set(String(e.uuid), nu);
+    return { ...e, uuid: nu, parentUuid: e.parentUuid ? (ids.get(String(e.parentUuid)) ?? null) : null, sessionId: forkSid };
+  });
+  sid = forkSid;
+  parent = (fork[fork.length - 1] as { uuid: string }).uuid;
+  t += 26 * 3600_000;
+  prompt("Instead of following the system setting, add a theme switch with light, dark and high contrast.", false, fork);
+  run([
+    ["read", "tally/src/index.css"],
+    ["write", "tally/src/theme.ts", `export type Theme = "light" | "dark" | "contrast";\nexport const applyTheme = (t: Theme) => document.documentElement.setAttribute("data-theme", t);`],
+    ["edit", "tally/src/index.css", `:root {\n  color-scheme: light dark;`, `:root[data-theme="contrast"] {\n  --bg: #000;\n  --ink: #fff;\n}\n:root {\n  color-scheme: light dark;`],
+    ["bash", "cd tally && npm run build", "Build", "✓ built in 405ms"],
+    ["shot", "contrast.png", { dark: true, week: true }],
+    ["say", "Added a three-way theme switch. High contrast is pure black and white."],
+  ], fork);
+  t += 120_000;
+  prompt("The week squares disappear in high contrast. Make the empty ones visible.", false, fork);
+  run([
+    ["edit", "tally/src/index.css", `.week i { background: color-mix(in srgb, var(--ink) 10%, transparent); }`, `.week i { background: transparent; box-shadow: inset 0 0 0 1px var(--ink); }`],
+    ["bash", "cd tally && npm test", "Run all tests", "PASS 4 suites\nTests: 11 passed"],
+    ["say", "Empty days now show as outlined squares, so they read in every theme."],
+  ], fork);
+  fork.push({ type: "ai-title", aiTitle: "Tally theme switch experiment", sessionId: forkSid });
+
   const jsonl = (es: object[]) => es.map((e) => JSON.stringify(e)).join("\n");
   return [
     { name: "sample-tally.jsonl", text: jsonl(main) },
     { name: "sample-tally/subagents/agent-sample.jsonl", text: jsonl(agents) },
+    { name: "sample-tally-fork.jsonl", text: jsonl(fork) },
   ];
 }

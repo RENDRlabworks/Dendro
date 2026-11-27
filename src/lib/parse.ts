@@ -55,7 +55,21 @@ const INTERRUPT = /^\[Request interrupted by user/;
 const REJECT = /^The user doesn't want to proceed|\[Request interrupted by user for tool use\]/;
 
 /** The words of a real user prompt, or null if the entry is a tool result, meta, a caveat, command output… */
+/** Messages that arrive while Claude works but weren't typed by a person: a background agent reporting back, a task
+ *  finishing, a scheduled wake-up */
+function machineNote(e: E): string | null {
+  const a = e.type === "attachment" && e.attachment?.type === "queued_command" ? e.attachment : null;
+  const origin = (a ?? e).origin?.kind;
+  const text = a ? String(typeof a.prompt === "string" ? a.prompt : textOf(a.prompt)) : "";
+  if (origin === "peer" || /^<agent-message/.test(text)) return "A background agent reported back";
+  if (origin === "task-notification" || a?.commandMode === "task-notification" || /^<task-notification/.test(text)) return "A background task finished";
+  if (origin && origin !== "human") return `Message from ${String(origin).replace(/-/g, " ")}`;
+  if (a && (a.isMeta || (a.commandMode && a.commandMode !== "prompt"))) return "Automated message";
+  return null;
+}
+
 function promptOf(e: E): string | null {
+  if (machineNote(e)) return null;
   if (e.type === "attachment" && e.attachment?.type === "queued_command") {
     const p = e.attachment.prompt;
     const s = strip(typeof p === "string" ? p : textOf(p));
@@ -120,12 +134,19 @@ export function summarize(name: string, i: Record<string, unknown>): string {
 }
 
 type Result = { block: E; e: E };
-type Ctx = { results: Map<string, Result>; agentCalls: ToolCall[]; uses: Map<string, number>; disk: Map<string, string> };
+type Ctx = {
+  results: Map<string, Result>;
+  agentCalls: ToolCall[];
+  uses: Map<string, number>;
+  disk: Map<string, string>;
+  /** Which turn each entry ended up in (to find where another session forked off) */
+  turnOf: Map<E, Turn>;
+};
 
 function newTurn(lane: Lane, id: string, prompt: string, imgs: Img[], ts: number, order: number): Turn {
   return {
-    id, n: 0, label: "", lane, prompt, title: firstLine(prompt) || "(no message)", promptImages: imgs, items: [],
-    start: ts, end: ts, calls: 0, edits: 0, commands: 0, reads: 0, agents: 0, files: [], flags: [], red: false,
+    id, n: 0, label: "", lane, prompt, title: firstLine(prompt) || "(no message)", outcome: "", promptImages: imgs, items: [],
+    start: ts, end: ts, calls: 0, edits: 0, commands: 0, reads: 0, agents: 0, files: [], flags: [], retries: 0, red: false,
     amber: false, thumbs: [], missing: [], branches: [], order,
   };
 }
@@ -192,9 +213,34 @@ function makeCall(b: E, e: E, ctx: Ctx): ToolCall {
   return call;
 }
 
+/** What makes two calls "the same attempt": the command without its cd, the file for an edit, else the tool */
+function attempt(c: ToolCall) {
+  if (c.kind === "command") {
+    const w = String(c.input.command ?? "").replace(/^\s*cd\s+\S+\s*&&\s*/, "").trim().split(/\s+/);
+    const n = w[1] && !w[1].startsWith("-") ? (["run", "exec", "x"].includes(w[1]) && w[2] ? 3 : 2) : 1;
+    return "cmd:" + w.slice(0, n).join(" ");
+  }
+  if (c.kind === "edit") return "edit:" + (c.file ?? "");
+  return "tool:" + c.name;
+}
+
+/** The opening of a reply as plain text: its first paragraph, markdown stripped */
+function plain(text: string) {
+  const para = text.split(/\n\s*\n/).map((p) => p.trim()).find((p) => p && !/^```/.test(p)) ?? "";
+  return para
+    .replace(/^#+\s*/gm, "")
+    .replace(/^\s*[-*\d.]+\s+/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 320);
+}
+
 function finish(t: Turn) {
   const files = new Map<string, number>();
-  let failed = 0, rejected = 0, interrupted = false, api = 0;
+  let rejected = 0, interrupted = false, api = 0;
+  const calls: ToolCall[] = [];
   for (const it of t.items) {
     if (it.k === "note" && it.tone === "amber") interrupted = true;
     if (it.k === "note" && it.tone === "red") api++;
@@ -206,8 +252,8 @@ function finish(t: Turn) {
     else if (c.kind === "read") t.reads++;
     else if (c.kind === "agent") t.agents++;
     if (c.file) files.set(c.file, (files.get(c.file) ?? 0) + 1);
-    if (c.error) failed++;
     if (c.rejected) rejected++;
+    calls.push(c);
     t.thumbs.push(...c.images);
     t.missing.push(...c.imageRefs);
   }
@@ -222,8 +268,22 @@ function finish(t: Turn) {
   t.missing = [...new Map(t.missing.map((m) => [baseName(m), m])).values()];
   for (const im of t.thumbs) im.turnId = t.id;
   t.files = [...files].sort((a, b) => b[1] - a[1]);
+  /* a failure Claude fixed later in the turn (the same command or file succeeding) is a retry, not a flag; one it
+     never fixed, or a run of three in a row, is */
+  let unresolved = 0, streak = 0, worst = 0;
+  calls.forEach((c, i) => {
+    streak = c.error ? streak + 1 : c.hasResult ? 0 : streak;
+    worst = Math.max(worst, streak);
+    if (!c.error) return;
+    const a = attempt(c);
+    if (calls.slice(i + 1).some((d) => d.hasResult && !d.error && !d.rejected && attempt(d) === a)) t.retries++;
+    else unresolved++;
+  });
+  const lastText = [...t.items].reverse().find((it) => it.k === "text");
+  t.outcome = lastText && lastText.k === "text" ? plain(lastText.text) : "";
   const flags: Flag[] = [];
-  if (failed) flags.push({ tone: "red", label: `${failed} failed call${failed > 1 ? "s" : ""}` });
+  if (unresolved) flags.push({ tone: "red", label: `${unresolved} failed call${unresolved > 1 ? "s" : ""}`, detail: "Failed and not fixed later in the turn" });
+  if (worst >= 3) flags.push({ tone: "red", label: `${worst} failures in a row`, detail: "Claude struggled here, even if it got there in the end" });
   if (api) flags.push({ tone: "red", label: api > 1 ? `${api} errors` : "Error" });
   if (interrupted) flags.push({ tone: "amber", label: "Interrupted" });
   if (rejected) flags.push({ tone: "amber", label: `${rejected} stopped call${rejected > 1 ? "s" : ""}` });
@@ -255,9 +315,12 @@ function buildTurns(entries: E[], lane: Lane, ctx: Ctx): Turn[] {
         .map((src, k) => ({ src, from: "you", label: `Your image ${k + 1}` }));
       t = newTurn(lane, `${lane}:${e.uuid}`, p, imgs, ts, e._o);
       turns.push(t);
+      ctx.turnOf.set(e, t);
       continue;
     }
-    if (e.type === "user") {
+    const mn = machineNote(e);
+    if (mn) cur(e).items.push({ k: "note", text: mn, tone: "quiet" });
+    else if (e.type === "user") {
       const s = strip(textOf(e.message?.content));
       if (e.isCompactSummary) cur(e).items.push({ k: "note", text: "Context compacted", tone: "quiet" });
       else if (INTERRUPT.test(s)) cur(e).items.push({ k: "note", text: s.replace(/^\[|\]$/g, ""), tone: "amber" });
@@ -278,6 +341,7 @@ function buildTurns(entries: E[], lane: Lane, ctx: Ctx): Turn[] {
       else if (e.level === "error") cur(e).items.push({ k: "note", text: firstLine(e.content) || "System error", tone: "red" });
     }
     const turn: Turn | null = t;
+    if (turn) ctx.turnOf.set(e, turn);
     if (turn && Number.isFinite(ts)) {
       if (!Number.isFinite(turn.start)) turn.start = ts;
       if (!(ts <= turn.end)) turn.end = ts;
@@ -296,7 +360,9 @@ const dur = (ms: number) => {
 function makeBranch(kind: Branch["kind"], id: string, label: string, turns: Turn[], parent: Turn): Branch {
   const calls = sum(turns, "calls");
   const span = Math.max(0, (turns.at(-1)?.end ?? 0) - (turns[0]?.start ?? 0));
-  const sub = kind === "rewind"
+  const sub = kind === "fork"
+    ? `${turns.length} turn${turns.length === 1 ? "" : "s"} · ${new Date(turns[0]?.start).toLocaleDateString([], { month: "short", day: "numeric" })}`
+    : kind === "rewind"
     ? `${turns.length} turn${turns.length === 1 ? "" : "s"} · ${calls} calls`
     : `${calls} call${calls === 1 ? "" : "s"}${Number.isFinite(span) && span > 0 ? " · " + dur(span) : ""}`;
   const b: Branch = { id, kind, label, sub, turns, parentId: parent.id, red: turns.some((t) => t.red), amber: turns.some((t) => t.amber) };
@@ -307,11 +373,28 @@ function makeBranch(kind: Branch["kind"], id: string, label: string, turns: Turn
   return b;
 }
 
-/** disk: image files added alongside the session, by lower-case file name, as object URLs */
-export function parseSession(inputs: Input[], disk: Map<string, string> = new Map()): Session {
+/** Your next message reads as a correction: "no", "revert that", "still broken", "that's not what I asked" */
+const PUSHBACK_START = /^(no\b|nope\b|not quite|that'?s not\b|that is not\b|that'?s wrong|wrong\b|stop\b|revert\b|undo\b|roll ?back\b|why did you|you (broke|didn'?t|did not|missed|forgot|ignored)|it'?s still|still (broken|not|doesn'?t|failing|wrong|the same|seeing)|(it|this) (broke|is broken|doesn'?t work|isn'?t working)|didn'?t work|doesn'?t work|not working)/i;
+const PUSHBACK_ANY = /\b(revert (that|this|it|the)|undo (that|this|it)|that'?s (wrong|not what i)|not what i (asked|wanted|meant)|still (broken|failing|not working|doesn'?t work|wrong)|you broke)\b/i;
+export const pushedBack = (p: string) => PUSHBACK_START.test(p.trim()) || PUSHBACK_ANY.test(p);
+
+/** Flags a turn amber when the message that follows it pushes back */
+function markPushback(seq: Turn[]) {
+  for (let i = 0; i + 1 < seq.length; i++) {
+    const next = seq[i + 1].prompt;
+    if (!pushedBack(next)) continue;
+    const t = seq[i];
+    t.flags.push({ tone: "amber", label: "You pushed back", detail: firstLine(next).slice(0, 160) });
+    t.amber = true;
+  }
+}
+
+/** disk: image files added alongside the session, by lower-case file name, as object URLs.
+ *  follow: the session to read as the main line when the files hold several (forks of one another). */
+export function parseSession(inputs: Input[], disk: Map<string, string> = new Map(), follow?: string): Session {
   const all: E[] = [];
   const seen = new Set<string>();
-  const titles: string[] = [];
+  const titles = new Map<string, string>();
   const warnings: string[] = [];
   let bad = 0, o = 0;
   for (const f of inputs) {
@@ -327,15 +410,18 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
         continue;
       }
       if (!d || typeof d !== "object") continue;
-      if (d.type === "ai-title" && d.aiTitle) titles.push(String(d.aiTitle));
-      if (d.type === "summary" && d.summary) titles.push(String(d.summary));
-      if (!d.uuid || seen.has(d.uuid)) continue;
-      seen.add(d.uuid);
-      d._o = o++;
+      if (d.type === "ai-title" && d.aiTitle) titles.set(d.sessionId ?? "", String(d.aiTitle));
+      if (d.type === "summary" && d.summary && !titles.has(d.sessionId ?? "")) titles.set(d.sessionId ?? "", String(d.summary));
+      if (!d.uuid) continue;
       if (fileAgent) {
         d.isSidechain = true;
         d.agentId ??= fileAgent;
       }
+      /* a fork copies its history into a new session, so the same message can sit in two sessions: keep both */
+      const key = d.isSidechain ? d.uuid : `${d.sessionId ?? ""}|${d.uuid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      d._o = o++;
       all.push(d);
     }
   }
@@ -348,23 +434,21 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
       if (b?.type === "tool_result" && b.tool_use_id) results.set(b.tool_use_id, { block: b, e });
       if (b?.type === "tool_use" && b.id) uses.set(b.id, tsOf(e));
     }
-  const ctx: Ctx = { results, agentCalls: [], uses, disk };
+  const ctx: Ctx = { results, agentCalls: [], uses, disk, turnOf: new Map() };
 
-  /* the main session: the sessionId with the most prompts */
+  /* the main line: the session you chose to follow, else the one with the most prompts */
   const side = all.filter((e) => e.isSidechain);
-  let main = all.filter((e) => !e.isSidechain);
   const bySession = new Map<string, E[]>();
-  for (const e of main) {
+  for (const e of all) {
+    if (e.isSidechain) continue;
     const k = e.sessionId ?? "";
     if (!bySession.has(k)) bySession.set(k, []);
     bySession.get(k)!.push(e);
   }
-  if (bySession.size > 1) {
-    const score = (es: E[]) => es.filter((e) => promptOf(e) != null).length;
-    const groups = [...bySession.values()].sort((a, b) => score(b) - score(a));
-    main = groups[0];
-    warnings.push(`${groups.length - 1} other session${groups.length > 2 ? "s" : ""} in these files were left out; open ${groups.length > 2 ? "them" : "it"} on ${groups.length > 2 ? "their" : "its"} own`);
-  }
+  const score = (es: E[]) => es.filter((e) => promptOf(e) != null).length;
+  const ranked = [...bySession.keys()].sort((a, b) => score(bySession.get(b)!) - score(bySession.get(a)!));
+  const mainSid = follow && bySession.has(follow) ? follow : (ranked[0] ?? "");
+  const main = bySession.get(mainSid) ?? [];
 
   /* rewinds: prompts that fork off the ancestry of the last message */
   const by = new Map<string, E>(main.map((e) => [e.uuid, e]));
@@ -441,6 +525,67 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
       t.label = `${parent.n}·R${k}${bt.length > 1 ? "." + (i + 1) : ""}`;
     });
     parent.branches.push(makeBranch("rewind", `rw:${r.uuid}`, bt.length > 1 ? `Rewound · ${bt.length} turns` : "Rewound", bt, parent));
+  }
+
+  /* forks: other sessions that share history with the main line (--fork-session, /branch, /fork). The shared part is
+     matched by message id, or by type, time and content when the copy got new ids; the rest becomes a lane off the
+     turn where they parted. */
+  const fp = (e: E) => (e.timestamp ? `${e.type}|${e.timestamp}|${JSON.stringify(e.message?.content ?? e.attachment ?? e.content ?? "").slice(0, 240)}` : "");
+  const byUuid = new Map<string, E>(), byFp = new Map<string, E>();
+  const index = (es: E[]) => {
+    for (const e of es) {
+      if (!byUuid.has(e.uuid)) byUuid.set(e.uuid, e);
+      const f = fp(e);
+      if (f && !byFp.has(f)) byFp.set(f, e);
+    }
+  };
+  index(main);
+  const others = [...bySession.keys()]
+    .filter((k) => k !== mainSid)
+    .sort((a, b) => tsOf(bySession.get(a)![0]) - tsOf(bySession.get(b)![0]));
+  let forks = 0, unrelated = 0;
+  /** How many turns a reader sees when following each line: the shared ones up to the fork, then its own */
+  const lineTurns = new Map<string, number>();
+  for (const sid of others) {
+    const es = bySession.get(sid)!;
+    let anchor: E | undefined;
+    const own: E[] = [];
+    for (const e of es) {
+      const m = byUuid.get(e.uuid) ?? byFp.get(fp(e));
+      if (m && ctx.turnOf.has(m)) anchor = m;
+      else if (!m) own.push(e);
+    }
+    if (!anchor) {
+      unrelated++;
+      continue;
+    }
+    const bt = buildTurns(own, "fork", ctx);
+    index(own);
+    if (!bt.length) continue;
+    const at = ctx.turnOf.get(anchor)!;
+    const host = at.lane === "main" ? at : (turns.find((x) => x.id === at.parentId) ?? at);
+    forks++;
+    const k = host.branches.filter((b) => b.kind === "fork").length + 1;
+    bt.forEach((t, i) => {
+      t.n = host.n;
+      t.label = `${host.n}·F${k}${bt.length > 1 ? "." + (i + 1) : ""}`;
+    });
+    markPushback(bt);
+    const name = titles.get(sid) || bt[0].title;
+    const br = makeBranch("fork", `fk:${sid}`, `${at.lane === "fork" ? "Fork of a fork" : "Fork"} · ${name}`, bt, host);
+    br.sessionId = sid;
+    lineTurns.set(sid, host.n + bt.length);
+    host.branches.push(br);
+  }
+  if (unrelated)
+    warnings.push(`${unrelated} other session${unrelated > 1 ? "s" : ""} in these files share no history with this one and ${unrelated > 1 ? "were" : "was"} left out; open ${unrelated > 1 ? "them" : "it"} on ${unrelated > 1 ? "their" : "its"} own`);
+
+  /* your next message pushing back marks the turn before it */
+  markPushback(turns);
+  for (const t of turns) for (const b of t.branches) if (b.kind === "rewind") markPushback(b.turns);
+  for (const t of turns) for (const b of t.branches) {
+    b.red = b.turns.some((x) => x.red);
+    b.amber = b.turns.some((x) => x.amber);
   }
 
   /* subagents: group sidechain entries, then hang each group off the call that started it */
@@ -530,6 +675,7 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
     reads: sum(order, "reads"),
     agents: turns.reduce((a, t) => a + t.branches.filter((b) => b.kind === "agent").length, 0),
     rewinds: rw,
+    forks,
     red: order.filter((t) => t.red).length,
     amber: order.filter((t) => t.amber && !t.red).length,
     files: [...fileCount].sort((a, b) => b[1] - a[1]),
@@ -547,9 +693,18 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
   }
   const missingFiles = [...missingAll.values()];
   const missing = missingFiles.length;
-  const times = order.flatMap((t) => [t.start, t.end]).filter(Number.isFinite);
+  /* the span of the line being followed: forks made days later would stretch it */
+  const times = order.filter((t) => t.lane !== "fork").flatMap((t) => [t.start, t.end]).filter(Number.isFinite);
+  const lines = [mainSid, ...others]
+    .filter((sid) => sid === mainSid || turns.some((t) => t.branches.some((b) => b.sessionId === sid)))
+    .map((sid) => {
+      const es = bySession.get(sid) ?? [];
+      return { sessionId: sid, title: titles.get(sid) || (promptOf(es.find((e) => promptOf(e) != null) ?? {}) ?? sid), turns: sid === mainSid ? turns.length : (lineTurns.get(sid) ?? score(es)), start: tsOf(es[0]), main: sid === mainSid };
+    });
   return {
-    title: titles.at(-1) || turns[0]?.title || inputs[0]?.name || "Session",
+    title: titles.get(mainSid) || turns[0]?.title || inputs[0]?.name || "Session",
+    mainSession: mainSid,
+    lines,
     files: inputs.map((i) => i.name),
     turns, order, byId, stats, warnings, images, missing, missingFiles,
     start: times.length ? Math.min(...times) : NaN,

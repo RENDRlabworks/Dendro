@@ -8,7 +8,7 @@ Everything happens in the browser. There is no server and no AI; files are parse
 
 1. Find a session: `~/.claude/projects/<project>/<session-id>.jsonl`. If the session used subagents, they are in `~/.claude/projects/<project>/<session-id>/subagents/agent-*.jsonl`.
 2. Open Dendro and choose the files (the Files app on a phone), or drop the files or the whole session folder onto the page on a desktop. Pick the main file and its subagent files together.
-3. Read the spine. Each card is one of your turns: the first line of your message, counts of edits, commands and reads, files touched, duration, flags and image thumbnails.
+3. Read the spine. Each card is one of your turns: the first line of your message, the opening of Claude's last reply (what it says it did), counts of edits, commands and reads, files touched, duration, flags and image thumbnails.
 4. Press **Next flag** (or `F`, `Shift+F` to go back) to step through every flagged card, including those inside branches.
 5. Tap a card for the full turn: your message and images, Claude's replies, and each tool call as a row that opens to its input and output. Edits show as red and green diffs.
 6. Tap any thumbnail, or the image button in the header (`I`), to see the session's images. The viewer steps through every image in the session in order (arrows or swipe) and links back to the turn that made each one.
@@ -30,8 +30,11 @@ Keys: `J` / `K` or arrows for next and previous turn, `F` for the next flag, `O`
 - **Subagents.** Sidechain entries, from the main file or from separate `agent-*.jsonl` files, are grouped by agent and hung off the Task or Agent call that started them (matched by agent id, then by prompt, then by time).
 - **Images.** Images you attached, screenshots Claude opened (a Read of a PNG, or a screenshot tool's output), images any tool returned, and SVGs Claude wrote. They show as thumbnails on the card, as a strip at the top of the turn, on the tool row that made them, and in the gallery.
 - **Images not in the file.** A screenshot Claude saved to disk but never opened isn't stored in the session. Dendro lists image file names that appear in Claude's commands and tool inputs but nowhere as an image. Add those files (pick them, or drop them with the session) and Dendro matches them by file name. They are shown from memory and never stored.
-- **Red flags.** Failed tool calls (`is_error`) and API or system errors.
-- **Amber flags.** Interrupted turns, tool calls you stopped or rejected, and any file edited 3 or more times in one turn.
+- **Forks.** Sessions made with `--fork-session`, `/branch` or `/fork` copy the history into a new session. Pick both files and Dendro matches the shared history (by message id, or by type, time and content when the copy got new ids) and draws the other session as a blue lane off the turn where they parted. **Follow this line** on the lane, or the line list on the session card, makes that session the main spine. Sessions that share no history are left out with a note.
+- **Messages not from you.** A background agent reporting back or a task finishing arrives as a queued message; these show as notes inside the turn, not as new turns.
+- **Red flags.** A failed tool call Claude never fixed later in the same turn, three failures in a row (even if it got there in the end), and API or system errors.
+- **Retries.** A call that failed and then worked later in the turn (the same command, or an edit to the same file) is normal work: it shows as a grey "1 retry" pill, not a flag.
+- **Amber flags.** Interrupted turns, tool calls you stopped or rejected, any file edited 3 or more times in one turn, and turns your next message pushed back on ("no", "revert that", "still broken", "that's not what I asked").
 
 If the selected files hold more than one main session, Dendro shows the one with the most prompts and says so on the session card.
 
@@ -47,7 +50,7 @@ npm run build    # type check, then a single self-contained dist/index.html
 
 The build inlines all code and styles into one HTML file, so `dist/index.html` can be opened from disk, sent to a phone, or hosted anywhere static. The only network request is the Host Grotesk font from Google Fonts, with a system font fallback.
 
-`Open a sample session` on the start screen loads a made-up habit-tracker build (`src/lib/sample.ts`) that exercises every feature: failed commands, an interrupted turn, repeated edits, two subagents in their own file, a rewound prompt, a pasted screenshot, screenshots Claude takes and opens, an SVG icon it writes, and one screenshot it saves without opening.
+`Open a sample session` on the start screen loads a made-up habit-tracker build (`src/lib/sample.ts`) that exercises every feature: failed commands, an interrupted turn, repeated edits, two subagents in their own file, a rewound prompt, a pasted screenshot, screenshots Claude takes and opens, an SVG icon it writes, one screenshot it saves without opening, a turn you push back on, and a fork made a day later in its own file.
 
 ### Layout
 
