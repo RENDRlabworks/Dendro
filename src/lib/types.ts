@@ -31,6 +31,8 @@ export type ToolCall = {
   result: string;
   images: Img[];
   error: boolean;
+  /** It failed, then the same command or file worked later in the turn */
+  fixed?: boolean;
   /** The user stopped or refused this call */
   rejected: boolean;
   patch?: Hunk[];
@@ -77,6 +79,12 @@ export type Turn = {
   flags: Flag[];
   /** Calls that failed and were then fixed in the same turn (normal work, not a flag) */
   retries: number;
+  /** Context in use when the turn ended (input tokens of its last reply), tokens Claude wrote, and the model */
+  context: number;
+  out: number;
+  model: string;
+  /** Set when the context was compacted during this turn: "auto, 168k tokens" */
+  compacted?: string;
   red: boolean;
   amber: boolean;
   /** Every image in the turn, yours first, then Claude's in order */
@@ -97,6 +105,10 @@ export type Branch = {
   kind: "agent" | "rewind" | "fork";
   /** For forks: the other session's id, so it can be followed as the main line */
   sessionId?: string;
+  /** For rewinds: the main turn that replaced the abandoned attempt */
+  replacedBy?: string;
+  /** For rewinds: the "attempt" ran at the same time as the main line (the same session resumed twice) */
+  parallel?: boolean;
   label: string;
   sub: string;
   turns: Turn[];
@@ -132,7 +144,9 @@ export type Session = {
   warnings: string[];
   /** The session being followed as the main line, and every line (session) these files hold */
   mainSession: string;
-  lines: { sessionId: string; title: string; turns: number; start: number; main: boolean }[];
+  lines: { sessionId: string; title: string; turns: number; start: number; main: boolean; kind: "main" | "fork" | "other" }[];
+  /** The context window the bars on cards are drawn against */
+  window: number;
   /** Every image in reading order */
   images: Img[];
   /** How many mentioned image files are not in the session (and were not added from disk) */

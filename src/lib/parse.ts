@@ -141,12 +141,16 @@ type Ctx = {
   disk: Map<string, string>;
   /** Which turn each entry ended up in (to find where another session forked off) */
   turnOf: Map<E, Turn>;
+  /** Replies already counted for tokens (one reply is stored as one entry per content block) */
+  counted: Set<string>;
+  /** Images added from disk already shown: each appears once, at the first call that named it */
+  diskUsed: Set<string>;
 };
 
 function newTurn(lane: Lane, id: string, prompt: string, imgs: Img[], ts: number, order: number): Turn {
   return {
     id, n: 0, label: "", lane, prompt, title: firstLine(prompt) || "(no message)", outcome: "", promptImages: imgs, items: [],
-    start: ts, end: ts, calls: 0, edits: 0, commands: 0, reads: 0, agents: 0, files: [], flags: [], retries: 0, red: false,
+    start: ts, end: ts, calls: 0, edits: 0, commands: 0, reads: 0, agents: 0, files: [], flags: [], retries: 0, context: 0, out: 0, model: "", red: false,
     amber: false, thumbs: [], missing: [], branches: [], order,
   };
 }
@@ -189,6 +193,8 @@ function makeCall(b: E, e: E, ctx: Ctx): ToolCall {
       if (seen.has(k)) continue;
       seen.add(k);
       const src = ctx.disk.get(k);
+      if (src && ctx.diskUsed.has(k)) continue;
+      if (src) ctx.diskUsed.add(k);
       if (src) images.push({ src, from: "claude", label: `${toolLabel(name)} · ${m.split("/").slice(-2).join("/")}`, disk: true, callId: b.id });
       else imageRefs.push(m);
     }
@@ -276,8 +282,10 @@ function finish(t: Turn) {
     worst = Math.max(worst, streak);
     if (!c.error) return;
     const a = attempt(c);
-    if (calls.slice(i + 1).some((d) => d.hasResult && !d.error && !d.rejected && attempt(d) === a)) t.retries++;
-    else unresolved++;
+    if (calls.slice(i + 1).some((d) => d.hasResult && !d.error && !d.rejected && attempt(d) === a)) {
+      t.retries++;
+      c.fixed = true;
+    } else unresolved++;
   });
   const lastText = [...t.items].reverse().find((it) => it.k === "text");
   t.outcome = lastText && lastText.k === "text" ? plain(lastText.text) : "";
@@ -322,11 +330,29 @@ function buildTurns(entries: E[], lane: Lane, ctx: Ctx): Turn[] {
     if (mn) cur(e).items.push({ k: "note", text: mn, tone: "quiet" });
     else if (e.type === "user") {
       const s = strip(textOf(e.message?.content));
-      if (e.isCompactSummary) cur(e).items.push({ k: "note", text: "Context compacted", tone: "quiet" });
+      if (e.isCompactSummary) {
+        const t0 = cur(e);
+        if (!t0.compacted) {
+          t0.compacted = "summary";
+          t0.items.push({ k: "note", text: "Context compacted", tone: "quiet" });
+        }
+      }
       else if (INTERRUPT.test(s)) cur(e).items.push({ k: "note", text: s.replace(/^\[|\]$/g, ""), tone: "amber" });
     } else if (e.type === "assistant") {
       const turn = cur(e);
       const bs = blocks(e.message?.content);
+      const u = e.message?.usage;
+      if (u) {
+        const id = e.message?.id ?? e.uuid;
+        const inTok = (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
+        if (inTok) turn.context = inTok;
+        if (u && !ctx.counted.has(id)) {
+          ctx.counted.add(id);
+          turn.out += u.output_tokens ?? 0;
+        }
+      }
+      const model = e.message?.model;
+      if (model && model !== "<synthetic>") turn.model = String(model);
       for (const b of bs) {
         if (b?.type === "text" && String(b.text ?? "").trim()) {
           const text = String(b.text);
@@ -337,7 +363,14 @@ function buildTurns(entries: E[], lane: Lane, ctx: Ctx): Turn[] {
       }
       if (e.error && !bs.length) turn.items.push({ k: "note", text: String(e.error), tone: "red" });
     } else if (e.type === "system") {
-      if (e.subtype === "compact_boundary") cur(e).items.push({ k: "note", text: "Context compacted", tone: "quiet" });
+      if (e.subtype === "compact_boundary") {
+        const m = e.compactMetadata ?? {};
+        const pre = Number(m.preTokens);
+        const what = [m.trigger, pre ? `${Math.round(pre / 1000)}k tokens` : ""].filter(Boolean).join(", ");
+        const t0 = cur(e);
+        t0.compacted = what || "compacted";
+        t0.items.push({ k: "note", text: `Context compacted${what ? ` (${what})` : ""}`, tone: "quiet" });
+      }
       else if (e.level === "error") cur(e).items.push({ k: "note", text: firstLine(e.content) || "System error", tone: "red" });
     }
     const turn: Turn | null = t;
@@ -397,7 +430,18 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
   const titles = new Map<string, string>();
   const warnings: string[] = [];
   let bad = 0, o = 0;
+  /** agent-<id>.meta.json files beside subagent transcripts: their type and description */
+  const metas = new Map<string, E>();
   for (const f of inputs) {
+    const meta = /agent-([\w-]+)\.meta\.json$/i.exec(f.name)?.[1];
+    if (meta) {
+      try {
+        metas.set(meta, JSON.parse(f.text));
+      } catch {
+        /* not readable: the transcript still works without it */
+      }
+      continue;
+    }
     const fileAgent = /agent-([\w-]+)\.jsonl?$/i.exec(f.name)?.[1];
     for (const line of f.text.split("\n")) {
       const s = line.trim();
@@ -434,7 +478,7 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
       if (b?.type === "tool_result" && b.tool_use_id) results.set(b.tool_use_id, { block: b, e });
       if (b?.type === "tool_use" && b.id) uses.set(b.id, tsOf(e));
     }
-  const ctx: Ctx = { results, agentCalls: [], uses, disk, turnOf: new Map() };
+  const ctx: Ctx = { results, agentCalls: [], uses, disk, turnOf: new Map(), counted: new Set(), diskUsed: new Set() };
 
   /* the main line: the session you chose to follow, else the one with the most prompts */
   const side = all.filter((e) => e.isSidechain);
@@ -503,8 +547,10 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
     t.label = String(i + 1);
   });
 
-  /* rewind branches hang off the first main turn after them (the one that replaced them) */
+  /* rewind branches hang off the turn they forked from, and name the turn that replaced them. When the "abandoned"
+     entries interleave in the file with the main line, it wasn't a rewind but the same session running twice. */
   let rw = 0;
+  const mainOrder = main.filter((e) => !abandoned.has(e.uuid)).map((e) => e._o as number);
   for (const r of roots) {
     const ids = new Set<string>();
     const stack = [r];
@@ -517,14 +563,25 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
     const es = main.filter((e) => ids.has(e.uuid));
     const bt = buildTurns(es, "rewind", ctx);
     if (!bt.length || !turns.length) continue;
-    const parent = turns.find((t) => t.order > r._o) ?? turns[turns.length - 1];
+    const replaced = turns.find((t) => t.order > r._o);
+    const forkAt = parentOf(r);
+    const fromTurn = forkAt ? ctx.turnOf.get(forkAt) : undefined;
+    const parent = fromTurn?.lane === "main" ? fromTurn : (replaced ?? turns[turns.length - 1]);
+    const lastO = es[es.length - 1]._o as number;
+    const parallel = mainOrder.some((o) => o > r._o && o < lastO);
     rw++;
     const k = parent.branches.filter((b) => b.kind === "rewind").length + 1;
     bt.forEach((t, i) => {
       t.n = parent.n;
-      t.label = `${parent.n}·R${k}${bt.length > 1 ? "." + (i + 1) : ""}`;
+      t.label = `${parent.n}·${parallel ? "P" : "R"}${k}${bt.length > 1 ? "." + (i + 1) : ""}`;
     });
-    parent.branches.push(makeBranch("rewind", `rw:${r.uuid}`, bt.length > 1 ? `Rewound · ${bt.length} turns` : "Rewound", bt, parent));
+    const label = parallel
+      ? `Parallel run · ${bt.length} turn${bt.length === 1 ? "" : "s"}`
+      : `Rewound${replaced ? ` · replaced by turn ${replaced.n}` : ""}`;
+    const br = makeBranch("rewind", `rw:${r.uuid}`, label, bt, parent);
+    br.replacedBy = parallel ? undefined : replaced?.id;
+    br.parallel = parallel;
+    parent.branches.push(br);
   }
 
   /* forks: other sessions that share history with the main line (--fork-session, /branch, /fork). The shared part is
@@ -577,8 +634,7 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
     lineTurns.set(sid, host.n + bt.length);
     host.branches.push(br);
   }
-  if (unrelated)
-    warnings.push(`${unrelated} other session${unrelated > 1 ? "s" : ""} in these files share no history with this one and ${unrelated > 1 ? "were" : "was"} left out; open ${unrelated > 1 ? "them" : "it"} on ${unrelated > 1 ? "their" : "its"} own`);
+  void unrelated;
 
   /* your next message pushing back marks the turn before it */
   markPushback(turns);
@@ -617,22 +673,19 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
     const bt = buildTurns(es, "agent", ctx);
     if (bt.length) agentTurns.set(k, bt);
   }
+  /* every turn that holds a Task call, subagent turns included, so a subagent's own subagents nest under it */
   const owner = new Map<string, Turn>();
-  const allMain = [...turns, ...turns.flatMap((t) => t.branches.flatMap((b) => b.turns))];
-  for (const t of allMain) for (const it of t.items) if (it.k === "tool" && it.call.kind === "agent") owner.set(it.call.id, t);
+  const allTurns = [...turns, ...turns.flatMap((t) => t.branches.flatMap((b) => b.turns)), ...[...agentTurns.values()].flat()];
+  for (const t of allTurns) for (const it of t.items) if (it.k === "tool" && it.call.kind === "agent") owner.set(it.call.id, t);
   const unused = new Set(agentTurns.keys());
   const link = (call: ToolCall, key: string) => {
     const bt = agentTurns.get(key)!;
     const t = owner.get(call.id)!;
-    const main = t.lane === "main" ? t : (turns.find((x) => x.id === t.parentId) ?? t);
-    const n = main.branches.filter((b) => b.kind === "agent").length;
-    const letter = n < 26 ? String.fromCharCode(65 + n) : `A${n}`;
+    if (bt.includes(t)) return;
     bt.forEach((x, i) => {
-      x.n = main.n;
-      x.label = `${main.n}·${letter}${bt.length > 1 ? "." + (i + 1) : ""}`;
       if (x.title === "Subagent" || i === 0) x.title = String(call.input.description || x.title);
     });
-    const type = String(call.input.subagent_type || "Subagent");
+    const type = String(call.input.subagent_type || metas.get(key)?.agentType || "Subagent");
     const br = makeBranch("agent", `ag:${key}`, `${type} · ${call.summary || "subagent"}`, bt, t);
     t.branches.push(br);
     call.branchId = br.id;
@@ -650,19 +703,40 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
     if (!turns.length) break;
     const s = bt[0].start;
     const parent = [...turns].reverse().find((t) => t.start <= s) ?? turns[0];
-    bt.forEach((x) => {
-      x.n = parent.n;
-      x.label = `${parent.n}·S`;
-    });
-    parent.branches.push(makeBranch("agent", `ag:${k}`, "Subagent", bt, parent));
+    const m = metas.get(k);
+    const name = String(m?.description || m?.agentType || m?.subagent_type || "Subagent");
+    parent.branches.push(makeBranch("agent", `ag:${k}`, name, bt, parent));
   }
-  for (const t of turns) t.branches.sort((a, b) => (a.turns[0]?.start ?? 0) - (b.turns[0]?.start ?? 0));
 
-  /* reading order, lookup, totals */
+  /* labels for subagent turns, down any depth: 12·A, 12·A·B… (rewinds and forks were labelled when built) */
+  const labelAgents = (t: Turn, n: number) => {
+    t.branches.sort((a, b) => (a.turns[0]?.start ?? 0) - (b.turns[0]?.start ?? 0));
+    let k = 0;
+    for (const b of t.branches) {
+      if (b.kind === "agent") {
+        const letter = k < 26 ? String.fromCharCode(65 + k) : `A${k}`;
+        k++;
+        b.turns.forEach((x, i) => {
+          x.n = n;
+          x.label = `${t.label}·${letter}${b.turns.length > 1 ? "." + (i + 1) : ""}`;
+        });
+      }
+      for (const x of b.turns) labelAgents(x, n);
+    }
+  };
+  for (const t of turns) labelAgents(t, t.n);
+
+  /* reading order (each turn, then its branches, depth first), lookup, totals */
   const order: Turn[] = [];
-  for (const t of turns) {
+  const walk = (t: Turn) => {
     order.push(t);
-    for (const b of t.branches) order.push(...b.turns);
+    for (const b of t.branches) b.turns.forEach(walk);
+  };
+  turns.forEach(walk);
+  const allBranches = order.flatMap((t) => t.branches);
+  for (const b of allBranches) {
+    b.red = b.turns.some((x) => x.red);
+    b.amber = b.turns.some((x) => x.amber);
   }
   const byId = new Map(order.map((t) => [t.id, t]));
   const fileCount = new Map<string, number>();
@@ -673,7 +747,7 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
     edits: sum(order, "edits"),
     commands: sum(order, "commands"),
     reads: sum(order, "reads"),
-    agents: turns.reduce((a, t) => a + t.branches.filter((b) => b.kind === "agent").length, 0),
+    agents: allBranches.filter((b) => b.kind === "agent").length,
     rewinds: rw,
     forks,
     red: order.filter((t) => t.red).length,
@@ -695,16 +769,24 @@ export function parseSession(inputs: Input[], disk: Map<string, string> = new Ma
   const missing = missingFiles.length;
   /* the span of the line being followed: forks made days later would stretch it */
   const times = order.filter((t) => t.lane !== "fork").flatMap((t) => [t.start, t.end]).filter(Number.isFinite);
+  const forkSids = new Set(allBranches.filter((b) => b.kind === "fork").map((b) => b.sessionId));
   const lines = [mainSid, ...others]
-    .filter((sid) => sid === mainSid || turns.some((t) => t.branches.some((b) => b.sessionId === sid)))
+    .filter((sid) => score(bySession.get(sid) ?? []) > 0)
     .map((sid) => {
       const es = bySession.get(sid) ?? [];
-      return { sessionId: sid, title: titles.get(sid) || (promptOf(es.find((e) => promptOf(e) != null) ?? {}) ?? sid), turns: sid === mainSid ? turns.length : (lineTurns.get(sid) ?? score(es)), start: tsOf(es[0]), main: sid === mainSid };
+      const kind: "main" | "fork" | "other" = sid === mainSid ? "main" : forkSids.has(sid) ? "fork" : "other";
+      return {
+        sessionId: sid, kind, main: sid === mainSid, start: tsOf(es[0]),
+        title: titles.get(sid) || firstLine(promptOf(es.find((e) => promptOf(e) != null) ?? {}) ?? sid),
+        turns: sid === mainSid ? turns.length : (lineTurns.get(sid) ?? score(es)),
+      };
     });
+  const peak = Math.max(0, ...order.map((t) => t.context));
   return {
     title: titles.get(mainSid) || turns[0]?.title || inputs[0]?.name || "Session",
     mainSession: mainSid,
     lines,
+    window: peak > 200_000 ? 1_000_000 : 200_000,
     files: inputs.map((i) => i.name),
     turns, order, byId, stats, warnings, images, missing, missingFiles,
     start: times.length ? Math.min(...times) : NaN,

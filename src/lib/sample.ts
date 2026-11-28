@@ -21,7 +21,9 @@ type Step =
   | ["shot", string, Look]
   /** Claude saves a screenshot and never opens it */
   | ["saveshot", string]
-  | ["interrupt"];
+  | ["interrupt"]
+  /** The context fills up and is compacted automatically */
+  | ["compact"];
 type T = { p: string; s: Step[]; img?: boolean; gap?: number; rewind?: { p: string; s: Step[] } };
 
 const SCREEN = (() => {
@@ -196,6 +198,7 @@ const SCRIPT: T[] = [
   },
   {
     p: "Review the code for anything sloppy before I share it.",
+    gap: 2.3 * 3600_000,
     s: [
       ["agent", "Review Tally source", "general-purpose", "Review every file in tally/src for bugs, dead code and accessibility problems. Report findings with file and line. Do not edit.", [
         ["glob", "tally/src/**/*", "tally/src/App.tsx\ntally/src/HabitList.tsx\ntally/src/Week.tsx\ntally/src/date.ts\ntally/src/streak.ts\ntally/src/store.ts\ntally/src/useDrag.ts"],
@@ -203,6 +206,11 @@ const SCRIPT: T[] = [
         ["read", "tally/src/useDrag.ts"],
         ["bash", "cd tally && npx eslint src", "Lint", "src/useDrag.ts\n  1:24  error  'onMove' is defined but never used\n\n✖ 1 problem (1 error, 0 warnings)", true],
         ["read", "tally/src/HabitList.tsx"],
+        ["agent", "Check accessibility", "a11y-checker", "List accessibility problems in HabitList.tsx. Do not edit.", [
+          ["read", "tally/src/HabitList.tsx"],
+          ["grep", "aria-label", "tally/src"],
+          ["say", "The delete button has no accessible name and the grip has no keyboard alternative."],
+        ], "Delete button lacks an accessible name; drag has no keyboard alternative."],
         ["say", "Three findings: load() throws on corrupt JSON; useDrag is a stub that never calls onMove; the delete button has no confirmation."],
       ], "1. store.ts:3 load() throws if localStorage holds invalid JSON. 2. useDrag.ts is still a stub: reordering does nothing. 3. Delete has no undo."],
       ["say", "The review found that drag reordering was never actually wired up (useDrag is a stub), load() crashes on bad stored JSON, and delete has no undo. I'll fix these next if you want."],
@@ -275,9 +283,16 @@ export function sampleSession(): Input[] {
   };
   const tu = (name: string, input: object) => ({ type: "tool_use", id: "toolu_" + id(), name, input });
   let agentN = 0;
+  let ctxTok = 24_000, sideCtx = 14_000;
 
   const run = (steps: Step[], out: object[], side?: { agentId: string; parent: { v: string | null } }) => {
-    const ass = (content: object[]) => entry(out, { type: "assistant", message: { role: "assistant", content } }, side);
+    const ass = (content: object[]) => {
+      /* the context grows with every reply; subagents have their own, smaller one */
+      if (side) sideCtx += 900 + Math.floor(rnd() * 1800);
+      else ctxTok += 700 + Math.floor(rnd() * 1300);
+      const usage = { input_tokens: 6, cache_read_input_tokens: side ? sideCtx : ctxTok, cache_creation_input_tokens: 900, output_tokens: 120 + Math.floor(rnd() * 900) };
+      return entry(out, { type: "assistant", message: { id: "msg_" + id(), role: "assistant", model: "claude-opus-5-5", content, usage } }, side);
+    };
     const res = (use: { id: string }, content: unknown, extra: Record<string, unknown> = {}, isErr = false) => {
       t += 800 + rnd() * (side ? 3000 : 9000);
       entry(out, { message: { role: "user", content: [{ type: "tool_result", tool_use_id: use.id, content, is_error: isErr }] }, ...extra }, side);
@@ -328,12 +343,18 @@ export function sampleSession(): Input[] {
           res(u, `Saved ${file}`, { toolUseResult: { stdout: `Saved ${file}`, stderr: "", interrupted: false } });
           break;
         }
+        case "compact": {
+          entry(out, { type: "system", subtype: "compact_boundary", content: "Conversation compacted", compactMetadata: { trigger: "auto", preTokens: ctxTok } }, side);
+          ctxTok = 31_000;
+          break;
+        }
         case "interrupt": entry(out, { message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } }, side); break;
         case "agent": {
           const agentId = `a${(++agentN).toString(16)}${Math.floor(rnd() * 1e6).toString(16)}`;
           const u = tu("Task", { description: s[1], subagent_type: s[2], prompt: s[3] });
           ass([u]);
           const sp = { agentId, parent: { v: null as string | null } };
+          sideCtx = 14_000;
           const t0 = t;
           entry(agents, { message: { role: "user", content: s[3] } }, sp);
           run(s[4], agents, sp);
@@ -351,6 +372,7 @@ export function sampleSession(): Input[] {
   POLISH.forEach(([p, f, a, b], i) => {
     const s: Step[] = [["read", f], ["edit", f, a, b]];
     if (i === 2) s.push(["shot", "empty.png", { empty: true }]);
+    if (i === 4) s.unshift(["compact"]);
     if (i === 3) s.push(["edit", f, b, b + "\n  letter-spacing: 0;"], ["edit", f, b + "\n  letter-spacing: 0;", b]);
     if (i % 3 === 1) s.push(["bash", "cd tally && npm test", "Run all tests", "PASS 4 suites\nTests: 11 passed"]);
     if (i === 5) s.push(["bash", "cd tally && npm run build", "Build", "src/HabitList.tsx(31,26): error TS2339: Property 'vibrate' does not exist on type 'never'.", true], ["edit", f, "navigator.vibrate?.(8)", "(navigator as Navigator).vibrate?.(8)"], ["bash", "cd tally && npm run build", "Build", "✓ built in 401ms"]);
@@ -361,7 +383,7 @@ export function sampleSession(): Input[] {
   const marks: number[] = [];
   for (const tr of turns) {
     marks.push(main.length);
-    t += 30_000 + rnd() * 240_000;
+    t += 30_000 + rnd() * 240_000 + (tr.gap ?? 0);
     if (tr.rewind) {
       const fork: string | null = parent;
       prompt(tr.rewind.p);

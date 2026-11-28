@@ -1,8 +1,8 @@
 /** The two ways the spine is laid out: a vertical scroll on the phone, a pannable, zoomable board on the desktop */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Session } from "../lib/types";
+import type { Session, Turn } from "../lib/types";
 import { clamp } from "../lib/format";
-import { Row, SessionCard, type Pick } from "./Cards";
+import { Row, SessionCard, gapLabel, type Pick } from "./Cards";
 import { Icon } from "./Icon";
 
 export type ViewApi = { jump: (id: string, smooth: boolean) => void };
@@ -14,27 +14,43 @@ type Props = {
   onPick: Pick;
   onView: (v: [number, number]) => void;
   onJumpFlag: (tone: "red" | "amber") => void;
+  onFiles: (file?: string) => void;
   api: React.RefObject<ViewApi | null>;
 };
 
 export const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** Which of a turn's branches are open, as a stable string, so unchanged rows skip re-rendering */
-const openOf = (s: Session, i: number, expanded: Set<string>) =>
-  s.turns[i].branches.filter((b) => expanded.has(b.id)).map((b) => b.id).join(",");
-const selFor = (s: Session, i: number, selId: string | null) => {
-  if (!selId) return null;
-  const t = s.turns[i];
-  return t.id === selId || t.branches.some((b) => b.turns.some((x) => x.id === selId)) ? selId : null;
+/** The selection, passed only to the row that holds it (at any depth), so other rows skip re-rendering */
+const holds = (t: Turn, id: string): boolean => t.id === id || t.branches.some((b) => b.turns.some((x) => holds(x, id)));
+/** A row's own open branches, as one set per row that only changes when one of them does */
+const EMPTY = new Set<string>();
+const subtree = (t: Turn, out: string[] = []) => {
+  for (const b of t.branches) {
+    out.push(b.id);
+    b.turns.forEach((x) => subtree(x, out));
+  }
+  return out;
 };
 
-function Rows({ s, selId, expanded, onToggle, onPick, onJumpFlag, desk }: Omit<Props, "onView" | "api"> & { desk: boolean }) {
+function Rows({ s, selId, expanded, onToggle, onPick, onJumpFlag, onFiles, desk }: Omit<Props, "onView" | "api"> & { desk: boolean }) {
   return (
     <div className={desk ? "rows desk" : "rows phone"}>
-      <SessionCard s={s} onJumpFlag={onJumpFlag} />
-      {s.turns.map((t, i) => (
-        <Row key={t.id} t={t} selId={selFor(s, i, selId)} open={openOf(s, i, expanded)} onToggle={onToggle} onPick={onPick} />
-      ))}
+      <SessionCard s={s} onJumpFlag={onJumpFlag} onFiles={onFiles} />
+      {s.turns.map((t, i) => {
+        const mine = subtree(t).filter((id) => expanded.has(id));
+        return (
+          <Row
+            key={t.id}
+            t={t}
+            selId={selId && holds(t, selId) ? selId : null}
+            expanded={mine.length ? expanded : EMPTY}
+            onToggle={onToggle}
+            onPick={onPick}
+            gap={i ? gapLabel(s.turns[i - 1].end, t.start) : ""}
+            window={s.window}
+          />
+        );
+      })}
     </div>
   );
 }

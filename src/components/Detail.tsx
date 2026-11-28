@@ -6,6 +6,7 @@ import { hunkLines, lineDiff, type DLine } from "../lib/diff";
 import { base, clock, cx, dur, plural } from "../lib/format";
 import { Icon, Tile, iconFor } from "./Icon";
 import { Missing, Strip, useImages } from "./Gallery";
+import { reduced } from "./Views";
 
 type Props = {
   s: Session;
@@ -16,6 +17,8 @@ type Props = {
   onStep: (d: 1 | -1) => void;
   onBranch: (branchId: string) => void;
   onGo: (turnId: string) => void;
+  /** Bumped when you arrive from Next flag: the panel scrolls to what was flagged */
+  focus: number;
 };
 
 /* -------- text -------- */
@@ -153,27 +156,36 @@ function ToolInput({ c }: { c: ToolCall }) {
 }
 
 const ToolRow = memo(function ToolRow({ c, onBranch }: { c: ToolCall; onBranch: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
+  const unfixed = c.error && !c.fixed;
+  /* a failure that was never fixed opens by itself: it is usually why you are here */
+  const [open, setOpen] = useState(unfixed);
   const img = useImages();
   const quietOut = c.kind === "edit" && !c.error && c.result.length < 300;
   return (
-    <div className={cx("tr", open && "open", c.error && "err", c.rejected && "rej")}>
-      <button type="button" className="tr-h" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <Tile k={iconFor(c)} kind={c.name === "WebFetch" || c.name === "WebSearch" ? "web" : c.kind} size={20} />
-        <span className="tr-n">{c.label}</span>
-        <span className="tr-s">{c.summary}</span>
-        {c.error && <span className="pill red"><i />Failed</span>}
-        {c.rejected && <span className="pill amber"><i />Stopped</span>}
-        {!c.hasResult && <span className="pill">No result</span>}
+    <div
+      className={cx("tr", open && "open", unfixed && "err", c.fixed && "fixed", c.rejected && "rej")}
+      data-flag={unfixed ? "red" : c.rejected ? "amber" : undefined}
+      data-file={c.file}
+    >
+      <div className="tr-hw">
+        <button type="button" className="tr-h" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <Tile k={iconFor(c)} kind={c.name === "WebFetch" || c.name === "WebSearch" ? "web" : c.kind} size={20} />
+          <span className="tr-n">{c.label}</span>
+          <span className="tr-s">{c.summary}</span>
+          {unfixed && <span className="pill red"><i />Failed</span>}
+          {c.fixed && <span className="pill quiet" title="A later try of the same command or file worked">Failed, fixed later</span>}
+          {c.rejected && <span className="pill amber"><i />Stopped</span>}
+          {!c.hasResult && <span className="pill">No result</span>}
+          {c.ms != null && c.ms >= 1000 && <span className="tr-ms">{dur(c.ms)}</span>}
+          <Icon k="chev" size={14} className="chev" />
+        </button>
         {c.images.length > 0 && (
-          <span className="tr-img" role="button" tabIndex={-1} onClick={(e) => { e.stopPropagation(); img.open(c.images[0]); }} title="View image">
+          <button type="button" className="tr-img" onClick={() => img.open(c.images[0])} aria-label={`View image: ${c.images[0].label}`}>
             <img src={c.images[0].src} alt="" loading="lazy" />
             {c.images.length > 1 && <em>{c.images.length}</em>}
-          </span>
+          </button>
         )}
-        {c.ms != null && c.ms >= 1000 && <span className="tr-ms">{dur(c.ms)}</span>}
-        <Icon k="chev" size={14} className="chev" />
-      </button>
+      </div>
       {open && (
         <div className="tr-b">
           <div className="io-l">Input</div>
@@ -197,6 +209,23 @@ const ToolRow = memo(function ToolRow({ c, onBranch }: { c: ToolCall; onBranch: 
   );
 });
 
+/** A run of reads (Read, Grep, Glob) folded into one row: context gathering rarely needs reading call by call */
+function ReadGroup({ calls, onBranch }: { calls: ToolCall[]; onBranch: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const names = [...new Set(calls.map((c) => c.summary.split("/").pop()).filter(Boolean))];
+  return (
+    <div className={cx("rg", open && "open")}>
+      <button type="button" className="tr-h rg-h" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <Tile k="read" kind="read" size={20} />
+        <span className="tr-n">{calls.length} reads</span>
+        <span className="tr-s">{names.slice(0, 4).join(", ")}{names.length > 4 ? ` and ${names.length - 4} more` : ""}</span>
+        <Icon k="chev" size={14} className="chev" />
+      </button>
+      {open && <div className="rg-b">{calls.map((c) => <ToolRow key={c.id} c={c} onBranch={onBranch} />)}</div>}
+    </div>
+  );
+}
+
 function Thinking({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -212,24 +241,90 @@ function Thinking({ text }: { text: string }) {
   );
 }
 
+type Block = { k: "item"; it: Item } | { k: "reads"; calls: ToolCall[] };
+/** Folds runs of three or more successful reads into one block */
+function fold(items: Item[]): Block[] {
+  const out: Block[] = [];
+  let run: ToolCall[] = [];
+  const flush = () => {
+    if (run.length >= 3) out.push({ k: "reads", calls: run });
+    else run.forEach((c) => out.push({ k: "item", it: { k: "tool", call: c } }));
+    run = [];
+  };
+  for (const it of items) {
+    if (it.k === "tool" && it.call.kind === "read" && !it.call.error && !it.call.images.length) run.push(it.call);
+    else if (it.k === "thinking" && run.length) continue;
+    else {
+      flush();
+      out.push({ k: "item", it });
+    }
+  }
+  flush();
+  return out;
+}
+
 function ItemView({ it, onBranch }: { it: Item; onBranch: (id: string) => void }) {
   if (it.k === "text") return <div className="say"><Rich text={it.text} /></div>;
   if (it.k === "thinking") return <Thinking text={it.text} />;
-  if (it.k === "note") return <div className={`note ${it.tone}`}><i />{it.text}</div>;
+  if (it.k === "note") return <div className={`note ${it.tone}`} data-flag={it.tone === "red" ? "red" : it.tone === "amber" ? "amber" : undefined}><i />{it.text}</div>;
   return <ToolRow c={it.call} onBranch={onBranch} />;
 }
 
-export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo }: Props) {
+/** Your old message against the one that replaced it, word by word */
+function PromptDiff({ before, after }: { before: string; after: string }) {
+  const words = (x: string) => x.trim().split(/\s+/).join("\n");
+  const d = lineDiff(words(before), words(after));
+  return (
+    <p className="pdiff">
+      {d.map((w, i) => (
+        <span key={i} className={w.t === "-" ? "del" : w.t === "+" ? "add" : undefined}>{w.s} </span>
+      ))}
+    </p>
+  );
+}
+
+type Filter = "all" | "edit" | "command" | "read" | "failed";
+const FILTERS: [Filter, string][] = [["all", "All"], ["edit", "Edits"], ["command", "Commands"], ["read", "Reads"], ["failed", "Failed"]];
+const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
+export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo, focus }: Props) {
   const img = useImages();
   const claudeImgs = t.thumbs.filter((i) => i.from === "claude");
   const body = useRef<HTMLDivElement>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const scrollTo = (sel: string) => {
+    const el = body.current?.querySelector<HTMLElement>(sel);
+    if (el) el.scrollIntoView({ block: "center", behavior: reduced() ? "auto" : "smooth" });
+  };
   useEffect(() => {
+    setFilter("all");
     body.current?.scrollTo({ top: 0 });
   }, [t.id]);
+  /* arriving from Next flag (focus moved on): go straight to what was flagged */
+  const seenFocus = useRef(focus);
+  useEffect(() => {
+    if (focus === seenFocus.current) return;
+    seenFocus.current = focus;
+    const id = requestAnimationFrame(() => scrollTo("[data-flag=red], [data-flag=amber]"));
+    return () => cancelAnimationFrame(id);
+  }, [focus, t.id]);
   const parent = t.parentId ? s.byId.get(t.parentId) : null;
   const branch = parent?.branches.find((b) => b.id === t.branchId);
   const head = t.lane === "main" ? `Turn ${t.n}` : branch?.label ?? (t.lane === "agent" ? "Subagent" : t.lane === "fork" ? "Fork" : "Rewound");
   const d = dur(t.end - t.start);
+  const calls = t.items.flatMap((it) => (it.k === "tool" ? [it.call] : []));
+  const count = (f: Filter) => (f === "all" ? calls.length : f === "failed" ? calls.filter((c) => c.error).length : calls.filter((c) => c.kind === f).length);
+  const shown = filter === "all" ? null : calls.filter((c) => (filter === "failed" ? c.error : c.kind === filter));
+  /* a rewritten prompt: this attempt was replaced by a later turn, or this turn replaced an earlier attempt */
+  const replacedBy = branch?.replacedBy && branch.turns[0]?.id === t.id ? s.byId.get(branch.replacedBy) : undefined;
+  const replaced = t.lane === "main" ? s.order.flatMap((x) => x.branches).find((b) => b.replacedBy === t.id) : undefined;
+  const flagGo = (label: string, tone: string, file?: string) => {
+    if (file) scrollTo(`[data-file="${CSS.escape(file)}"]`);
+    else if (label === "You pushed back") body.current?.scrollTo({ top: body.current.scrollHeight, behavior: reduced() ? "auto" : "smooth" });
+    else if (label === "Interrupted") scrollTo(".note.amber");
+    else if (/stopped/.test(label)) scrollTo(".tr.rej");
+    else scrollTo(`[data-flag=${tone}]`);
+  };
 
   return (
     <aside className={cx("detail", mobile ? "sheet" : "side", closing && "closing")} aria-label={head}>
@@ -244,7 +339,7 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo 
             {t.lane !== "main" && parent && (
               <>
                 {" · from "}
-                <button type="button" className="lnk" onClick={() => onGo(parent.id)}>turn {parent.n}</button>
+                <button type="button" className="lnk" onClick={() => onGo(parent.id)}>turn {parent.label}</button>
               </>
             )}
           </span>
@@ -264,15 +359,24 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo 
               <small>{t.edits} edits · {t.commands} commands · {t.reads} reads{t.agents ? ` · ${plural(t.agents, "subagent")}` : ""}</small>
             </span>
           </div>
+          {t.context > 0 && (
+            <div className="dr">
+              <span className="k">Context</span>
+              <span className="v">
+                {tok(t.context)} of {tok(s.window)} tokens
+                <small>{tok(t.out)} written{t.model ? ` · ${t.model}` : ""}</small>
+              </span>
+            </div>
+          )}
           {t.files.length > 0 && (
             <div className="dr">
               <span className="k">Files</span>
               <span className="v files">
                 {t.files.map(([f, n]) => (
-                  <span className={cx("fchip", n >= 3 && "hot")} key={f} title={f}>
+                  <button type="button" className={cx("fchip", "btn", n >= 3 && "hot")} key={f} title={`${f}: go to its first edit`} onClick={() => { setFilter("all"); requestAnimationFrame(() => scrollTo(`[data-file="${CSS.escape(f)}"]`)); }}>
                     {base(f)}
                     {n > 1 && <em>×{n}</em>}
-                  </span>
+                  </button>
                 ))}
               </span>
             </div>
@@ -282,7 +386,9 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo 
               <span className="k">Flags</span>
               <span className="v files">
                 {t.flags.map((f) => (
-                  <span className={`pill ${f.tone}`} key={f.label} title={f.detail}><i />{f.label}</span>
+                  <button type="button" className={`pill btn ${f.tone}`} key={f.label} title={f.detail ? `${f.detail}. Go to it` : "Go to it"} onClick={() => { setFilter("all"); requestAnimationFrame(() => flagGo(f.label, f.tone, f.file)); }}>
+                    <i />{f.label}
+                  </button>
                 ))}
                 {t.flags.filter((f) => f.detail && f.label === "You pushed back").map((f) => (
                   <small className="quote" key="q">Your next message: “{f.detail}”</small>
@@ -313,6 +419,19 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo 
           )}
         </div>
 
+        {replacedBy && (
+          <div className="rewrote">
+            <div className="io-l">You rewound and rewrote this message as <button type="button" className="lnk" onClick={() => onGo(replacedBy.id)}>turn {replacedBy.n}</button></div>
+            <PromptDiff before={t.prompt} after={replacedBy.prompt} />
+          </div>
+        )}
+        {replaced && replaced.turns[0] && (
+          <div className="rewrote">
+            <div className="io-l">This replaced an earlier attempt you rewound: <button type="button" className="lnk" onClick={() => onGo(replaced.turns[0].id)}>{replaced.turns[0].label}</button></div>
+            <PromptDiff before={replaced.turns[0].prompt} after={t.prompt} />
+          </div>
+        )}
+
         {claudeImgs.length > 0 && (
           <div className="t-imgs">
             <div className="io-l">{claudeImgs.length === 1 ? "Image from Claude" : `${claudeImgs.length} images from Claude`}</div>
@@ -327,11 +446,21 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo 
           {t.promptImages.length > 0 && <Strip images={t.promptImages} />}
         </div>
 
+        {calls.length > 3 && (
+          <div className="chips" role="tablist" aria-label="Show">
+            {FILTERS.filter(([f]) => f === "all" || count(f)).map(([f, label]) => (
+              <button type="button" role="tab" aria-selected={filter === f} key={f} className={cx("chip", filter === f && "on", f === "failed" && "bad")} onClick={() => setFilter(f)}>
+                {label} <em>{count(f)}</em>
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="flow">
           {t.items.length === 0 && <div className="note quiet"><i />No reply recorded</div>}
-          {t.items.map((it, k) => (
-            <ItemView key={k} it={it} onBranch={onBranch} />
-          ))}
+          {shown
+            ? shown.map((c) => <ToolRow key={c.id} c={c} onBranch={onBranch} />)
+            : fold(t.items).map((b, k) => (b.k === "reads" ? <ReadGroup key={k} calls={b.calls} onBranch={onBranch} /> : <ItemView key={k} it={b.it} onBranch={onBranch} />))}
         </div>
       </div>
     </aside>

@@ -8,6 +8,8 @@ import { clamp, cx, dur } from "../lib/format";
 import { Detail } from "./Detail";
 import { Gallery, ImageCtx, Lightbox } from "./Gallery";
 import { LineCtx } from "./LineCtx";
+import { FilesPanel, Search } from "./Find";
+import { zipToFiles } from "../lib/zip";
 import { Icon } from "./Icon";
 import { Rail } from "./Rail";
 import { DeskBoard, PhoneSpine, type ViewApi } from "./Views";
@@ -44,7 +46,7 @@ async function droppedFiles(dt: DataTransfer): Promise<File[]> {
     }
   };
   for (const e of items) await walk(e, "");
-  return out.filter((f) => /\.jsonl?$/i.test(f.name) || IMG_FILE.test(f.name) || !/\.\w+$/.test(f.name));
+  return out.filter((f) => /\.(jsonl?|zip)$/i.test(f.name) || IMG_FILE.test(f.name) || !/\.\w+$/.test(f.name));
 }
 
 export function App() {
@@ -59,6 +61,17 @@ export function App() {
   const [view, setView] = useState<[number, number]>([0, 0]);
   const [lb, setLb] = useState<number | null>(null);
   const [gallery, setGallery] = useState(false);
+  /** The Files panel, and the file it should scroll to */
+  const [files, setFiles] = useState<{ focus?: string } | null>(null);
+  /** Bumped by Next flag so an open detail scrolls to what was flagged */
+  const [flagFocus, setFlagFocus] = useState(0);
+  const [byTime, setByTime] = useState(() => {
+    try {
+      return localStorage.getItem("dendro.railTime") === "1";
+    } catch {
+      return false;
+    }
+  });
   const raw = useRef<{ inputs: Input[]; sample: boolean } | null>(null);
   const disk = useRef(new Map<string, string>());
   const imgIn = useRef<HTMLInputElement>(null);
@@ -74,8 +87,13 @@ export function App() {
     setErr(null);
     await new Promise((r) => setTimeout(r, 30));
     try {
-      /* image files are matched by name to screenshots Claude saved; anything else is read as a session file */
-      const files = src[0] instanceof File ? (src as File[]) : [];
+      /* a .zip (a session folder zipped to move it to a phone) is opened first; image files are matched by name to
+         screenshots Claude saved; anything else is read as a session file */
+      let files = src[0] instanceof File ? (src as File[]) : [];
+      if (files.some((f) => /\.zip$/i.test(f.name)))
+        files = (await Promise.all(files.map((f) => (/\.zip$/i.test(f.name) ? zipToFiles(f) : [f])))).flat();
+      /* from a zip, keep only transcripts, agent metadata and images (skip tool-results text and the like) */
+      files = files.filter((f) => !(f as File & { dendroPath?: string }).dendroPath || /\.(jsonl|json|png|jpe?g|webp|gif|svg)$/i.test(f.name));
       const isImg = (f: File) => f.type.startsWith("image/") || IMG_FILE.test(f.name);
       const imgs = files.filter(isImg);
       const docs = files.filter((f) => !isImg(f));
@@ -109,6 +127,7 @@ export function App() {
       setSelId(null);
       setOpen(false);
       setGallery(false);
+      setFiles(null);
       setLb(null);
       setExpanded(new Set());
       if (!sample) setRecent(addRecent({ names: inputs.map((i) => i.name), date: new Date().toISOString(), turns: next.turns.length }));
@@ -147,15 +166,22 @@ export function App() {
 
   /* selection, branches and jumps */
   const sel = s && selId ? s.byId.get(selId) ?? null : null;
-  const nav = useMemo(() => (s ? s.order.filter((t) => t.lane === "main" || expanded.has(t.branchId!)) : []), [s, expanded]);
+  /* turns you can step to: the spine, and branch turns whose branches (all the way up) are open */
+  const nav = useMemo(() => {
+    if (!s) return [];
+    const shown = (t: Turn): boolean => !t.branchId || (expanded.has(t.branchId) && (!t.parentId || shown(s.byId.get(t.parentId)!)));
+    return s.order.filter(shown);
+  }, [s, expanded]);
   const orderIx = useMemo(() => new Map(s?.order.map((t, i) => [t.id, i]) ?? []), [s]);
 
   const jumpTo = useCallback((id: string, smooth = true) => {
-    const t = s?.byId.get(id);
-    if (!t) return;
-    if (t.branchId && !expanded.has(t.branchId)) {
+    if (!s) return;
+    /* open every branch between the spine and this turn (subagents can nest) */
+    const need: string[] = [];
+    for (let t = s.byId.get(id); t?.branchId; t = t.parentId ? s.byId.get(t.parentId) : undefined) if (!expanded.has(t.branchId)) need.push(t.branchId);
+    if (need.length) {
       pend.current = { id, smooth };
-      setExpanded((e) => new Set(e).add(t.branchId!));
+      setExpanded((e) => new Set([...e, ...need]));
     } else api.current?.jump(id, smooth);
   }, [s, expanded]);
   useLayoutEffect(() => {
@@ -170,6 +196,7 @@ export function App() {
     if (openIt) {
       setOpen(true);
       setGallery(false);
+      setFiles(null);
       setClosing(false);
     }
   }, []);
@@ -182,14 +209,21 @@ export function App() {
     });
   }, []);
   const close = useCallback(() => {
-    if (!open && !gallery) return;
+    if (!open && !gallery && !files) return;
     setClosing(true);
     setTimeout(() => {
       setOpen(false);
       setGallery(false);
+      setFiles(null);
       setClosing(false);
     }, 150);
-  }, [open, gallery]);
+  }, [open, gallery, files]);
+  const openFiles = useCallback((focus?: string) => {
+    setOpen(false);
+    setGallery(false);
+    setClosing(false);
+    setFiles({ focus });
+  }, []);
   const step = useCallback((d: 1 | -1) => {
     if (!s || !nav.length) return;
     const i = sel ? nav.findIndex((t) => t.id === sel.id) : -1;
@@ -207,11 +241,12 @@ export function App() {
     const ix = (t: Turn) => orderIx.get(t.id)!;
     const target = d > 0 ? list.find((t) => ix(t) > here) ?? list[0] : [...list].reverse().find((t) => ix(t) < here) ?? list[list.length - 1];
     setSelId(target.id);
+    setFlagFocus((n) => n + 1);
     jumpTo(target.id);
   }, [s, flagged, sel, orderIx, view, jumpTo]);
   const showBranch = useCallback((bid: string) => {
     if (!s) return;
-    const b = s.turns.flatMap((t) => t.branches).find((x) => x.id === bid);
+    const b = s.order.flatMap((t) => t.branches).find((x) => x.id === bid);
     if (!b?.turns[0]) return;
     setSelId(b.turns[0].id);
     jumpTo(b.turns[0].id);
@@ -224,6 +259,7 @@ export function App() {
   const openTurn = useCallback((id: string) => {
     setLb(null);
     setGallery(false);
+    setFiles(null);
     setOpen(true);
     setClosing(false);
     go(id);
@@ -239,6 +275,7 @@ export function App() {
       setS(next);
       setOpen(false);
       setGallery(false);
+      setFiles(null);
       setExpanded(new Set(lane ? [lane.id] : []));
       if (fork) {
         setSelId(fork.id);
@@ -253,6 +290,7 @@ export function App() {
     },
     gallery: () => {
       setOpen(false);
+      setFiles(null);
       setClosing(false);
       setGallery(true);
     },
@@ -284,7 +322,17 @@ export function App() {
 
   const flagPos = sel && sel.flags.length ? flagged.findIndex((t) => t.id === sel.id) + 1 : 0;
   const tone = s ? (s.stats.red ? "red" : s.stats.amber ? "amber" : "") : "";
-  const panelW = !mobile && ((open && sel) || gallery) ? PANEL_W : 0;
+  const panelOpen = (open && !!sel) || gallery || !!files;
+  const panelW = !mobile && panelOpen ? PANEL_W : 0;
+  const toggleTime = () =>
+    setByTime((v) => {
+      try {
+        localStorage.setItem("dendro.railTime", v ? "0" : "1");
+      } catch {
+        /* storage blocked: the choice lasts this visit */
+      }
+      return !v;
+    });
 
   const picker = (
     <input
@@ -342,18 +390,31 @@ export function App() {
           </div>
         )}
         <div className="h-r">
+          <Search s={s} mobile={mobile} onGo={openTurn} />
+          {s.stats.files.length > 0 && (
+            <button type="button" className={cx("imgbtn", files && "on")} onClick={() => (files ? close() : openFiles())} aria-label={`Files (${s.stats.files.length})`} title="Every file Claude changed">
+              <Icon k="read" size={16} />
+              {!mobile && <span>{s.stats.files.length}</span>}
+            </button>
+          )}
           {(s.images.length > 0 || s.missing > 0) && (
             <button type="button" className={cx("imgbtn", gallery && "on")} onClick={() => (gallery ? close() : imageApi.gallery())} aria-label={`Images (${s.images.length})`} title="All images (I)">
               <Icon k="image" size={16} />
-              <span>{s.images.length}</span>
+              {!mobile && <span>{s.images.length}</span>}
             </button>
           )}
-          <button type="button" className={cx("flagbtn", tone)} disabled={!flagged.length} onClick={() => nextFlag(1)} title="Next flagged card (F)">
-            <i />
-            <span className="fl-l">{mobile ? "Next" : "Next flag"}</span>
-            <span className="fl-n">{flagPos ? `${flagPos}/${flagged.length}` : flagged.length}</span>
-            <Icon k="down" size={14} />
-          </button>
+          <div className={cx("flagnav", tone)}>
+            <button type="button" className="fl-prev" disabled={!flagged.length} onClick={() => nextFlag(-1)} aria-label="Previous flag" title="Previous flag (Shift+F)">
+              <Icon k="up" size={14} />
+            </button>
+            <button type="button" className="flagbtn" disabled={!flagged.length} onClick={() => nextFlag(1)} title="Next flag (F)">
+              <i />
+              <span className="fl-n">
+                {!flagged.length ? "No flags" : flagPos ? `${flagPos} of ${flagged.length}` : `${flagged.length} flag${flagged.length === 1 ? "" : "s"}`}
+              </span>
+              <Icon k="down" size={14} />
+            </button>
+          </div>
           <button type="button" className="ib" onClick={() => fileIn.current?.click()} aria-label="Open files" title="Open files (O)">
             <Icon k="open" size={16} />
           </button>
@@ -370,16 +431,17 @@ export function App() {
 
       <main className="stage">
         {mobile ? (
-          <PhoneSpine s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} api={api} />
+          <PhoneSpine s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} onFiles={openFiles} api={api} />
         ) : (
-          <DeskBoard s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} api={api} panelW={panelW} />
+          <DeskBoard s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} onFiles={openFiles} api={api} panelW={panelW} />
         )}
-        <Rail turns={s.turns} view={view} vertical onJump={railJump} right={panelW} />
-        {((open && sel) || gallery) && mobile && <div className={cx("scrim", closing && "closing")} onClick={close} />}
-        {open && sel && !gallery && (
-          <Detail s={s} t={sel} mobile={mobile} closing={closing} onClose={close} onStep={step} onBranch={showBranch} onGo={go} />
+        <Rail turns={s.turns} view={view} onJump={railJump} right={panelW} byTime={byTime} onTime={toggleTime} />
+        {panelOpen && mobile && <div className={cx("scrim", closing && "closing")} onClick={close} />}
+        {open && sel && !gallery && !files && (
+          <Detail s={s} t={sel} mobile={mobile} closing={closing} onClose={close} onStep={step} onBranch={showBranch} onGo={go} focus={flagFocus} />
         )}
         {gallery && <Gallery s={s} mobile={mobile} closing={closing} onClose={close} onGo={openTurn} />}
+        {files && <FilesPanel s={s} mobile={mobile} closing={closing} focus={files.focus} onClose={close} onGo={openTurn} />}
       </main>
 
       {lb != null && <Lightbox s={s} index={lb} onIndex={setLb} onClose={() => setLb(null)} onGo={openTurn} />}
@@ -387,6 +449,36 @@ export function App() {
     </div>
     </ImageCtx.Provider>
     </LineCtx.Provider>
+  );
+}
+
+/** Zips the newest session of the project you're in, with its subagents, onto the Desktop: AirDrop or iCloud it to a
+ *  phone, then pick the .zip here */
+const ZIP_CMD = `p=~/.claude/projects/$(pwd | sed 's#[^A-Za-z0-9]#-#g'); s=$(ls -t "$p"/*.jsonl | head -1); (cd "$p" && zip -rq ~/Desktop/session.zip "$(basename "$s")" "$(basename "$s" .jsonl)")`;
+
+function CopyCommand() {
+  const [done, setDone] = useState<"" | "ok" | "fail">("");
+  return (
+    <div className="o-cmd">
+      <div className="o-cmd-h">
+        <span>To read a session on your phone, run this in the project folder on your computer, then AirDrop or iCloud the zip:</span>
+      </div>
+      <div className="o-cmd-b">
+        <code>{ZIP_CMD}</code>
+        <button
+          type="button"
+          className="bg sm"
+          onClick={() =>
+            navigator.clipboard
+              .writeText(ZIP_CMD)
+              .then(() => setDone("ok"), () => setDone("fail"))
+              .finally(() => setTimeout(() => setDone(""), 2000))
+          }
+        >
+          {done === "ok" ? "Copied" : done === "fail" ? "Select and copy it" : "Copy"}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -422,8 +514,9 @@ function Opener({ busy, err, recent, onPick, onSample, onClear }: { busy: boolea
         <button type="button" className="bg" onClick={onSample} disabled={busy}>Open a sample session</button>
         <p className="o-hint">
           <span className="desk-only">Or drop them anywhere on this page. </span>
-          Sessions are in <code>~/.claude/projects/&lt;project&gt;/</code>. A session's subagents sit in <code>&lt;session&gt;/subagents/</code>: pick them together with the main file.
+          Sessions are in <code>~/.claude/projects/&lt;project&gt;/</code>. A session's subagents sit in <code>&lt;session&gt;/subagents/</code>: pick them together with the main file, or pick a .zip of the folder.
         </p>
+        <CopyCommand />
         {err && <p className="o-err" role="alert">{err}</p>}
       </div>
       <p className="o-priv">Files are read in this browser and never leave it. Dendro remembers only the names of recent files.</p>
