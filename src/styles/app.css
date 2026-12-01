@@ -92,8 +92,6 @@ code, pre { font-family: var(--code); }
 .c-thumbs span { color: var(--t3); font-size: 11.5px; padding-left: 2px; }
 
 /* session card */
-.scard { padding: 12px; }
-.scard .s-flags { position: relative; z-index: 2; }
 .s-head { display: flex; gap: 10px; align-items: center; }
 .s-tt { min-width: 0; }
 .s-tt b { display: block; font-size: 14px; line-height: 18px; font-weight: 600; letter-spacing: -.1px; overflow-wrap: anywhere; }
@@ -513,14 +511,35 @@ code, pre { font-family: var(--code); }
 .o-cmd-b { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
 .o-cmd-b code { flex: 1; min-width: 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--well); box-shadow: inset 0 0 0 1px var(--ln); font-size: 11.5px; line-height: 1.5; color: var(--t2); overflow-wrap: anywhere; user-select: all; }
 
-/* ---------- simpler cards: number and message, then one line of what matters ---------- */
-.c-foot { display: flex; align-items: center; gap: 6px; min-height: 20px; margin-top: 8px; color: var(--t3); font-size: 12px; font-variant-numeric: tabular-nums; }
-.c-foot .pill { min-width: 0; flex: 0 1 auto; }
-.c-foot .pill span { overflow: hidden; text-overflow: ellipsis; }
-.c-calls { white-space: nowrap; }
-.c-more { flex: none; font-size: 11.5px; font-weight: 500; }
-.c-img { flex: none; display: inline-flex; align-items: center; gap: 3px; }
-.c-foot .c-dur { margin-left: auto; padding-left: 4px; }
+/* ---------- cards: tile, title and subtitle; media; a bar, a figure and a status ---------- */
+.card { padding: 12px; border-radius: 10px; }
+.c-head { display: flex; gap: 10px; align-items: center; }
+.c-head .tile { border-radius: 8px; }
+.c-tt { flex: 1; min-width: 0; }
+.c-tt .c-title { display: block; -webkit-line-clamp: unset; font-size: 13.5px; line-height: 18px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-sub { display: block; margin-top: 1px; color: var(--t3); font-size: 12px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-head .c-n { align-self: flex-start; min-width: 0; height: auto; padding: 0; background: none; color: var(--t3); font: 500 11px/16px var(--code); }
+.card.sel .c-head .c-n { background: none; color: var(--ac); }
+.c-media { display: flex; gap: 4px; margin-top: 10px; }
+.c-media .th { position: relative; z-index: 2; flex: none; width: 48px; height: 48px; padding: 0; border-radius: 6px; overflow: hidden; background: var(--well); box-shadow: inset 0 0 0 1px var(--ln); cursor: zoom-in; transition: box-shadow var(--fast); }
+.c-media .th:hover { box-shadow: 0 0 0 1.5px var(--ac); }
+.c-media .th.by-you { box-shadow: inset 0 0 0 1px var(--ac-line); }
+.c-media .th img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.c-media .th-more { flex: none; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 6px; background: var(--well); color: var(--t3); font: 500 11.5px var(--code); }
+.c-foot { display: flex; align-items: center; gap: 8px; min-height: 22px; margin-top: 12px; }
+.c-bar { flex: 0 0 72px; height: 3px; border-radius: 2px; background: var(--well); box-shadow: inset 0 0 0 1px var(--ln); overflow: hidden; }
+.c-bar i { display: block; height: 100%; border-radius: 2px; background: var(--t2); }
+.c-bar.hi i { background: var(--am); }
+.c-fig { color: var(--t3); font: 500 11.5px/1 var(--code); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.c-status { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 22px; margin-left: auto; padding: 0 8px; border-radius: 6px; background: var(--well); color: var(--t2); font: 500 11px/1 var(--code); white-space: nowrap; }
+.c-status + .c-status { margin-left: 0; }
+.c-status i { width: 5px; height: 5px; border-radius: 3px; background: currentColor; }
+.c-status em { font-style: normal; opacity: .65; }
+.c-status.red { background: var(--red-soft); color: var(--red); }
+.c-status.amber { background: var(--am-soft); color: var(--am); }
+.c-status.btn { position: relative; z-index: 2; cursor: pointer; }
+.c-status.btn:hover:not(:disabled) { box-shadow: inset 0 0 0 1px currentColor; }
+.c-status.btn:disabled { opacity: .45; cursor: default; }
 
 /* ---------- the modal a card opens into (desktop) ---------- */
 .detail.modal { top: max(28px, calc(50% - 400px)); height: min(800px, calc(100% - 84px)); left: max(40px, calc(50% - 480px)); right: max(40px, calc(50% - 480px)); border-radius: 14px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--ln2), 0 2px 6px rgba(0, 0, 0, .06), 0 28px 80px rgba(0, 0, 0, .2); }
@@ -540,4 +559,3 @@ code, pre { font-family: var(--code); }
 .scrim.dim { animation: fade-in 340ms var(--ease); }
 .scrim.dim.closing { animation: fade-out 400ms var(--ease) forwards; }
 @media (prefers-reduced-motion: reduce) { .scrim.dim, .scrim.dim.closing { animation-duration: 120ms; } }
-.scard .s-tt span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

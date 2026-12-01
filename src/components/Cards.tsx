@@ -1,7 +1,7 @@
 /** The pieces on the spine: a turn card, a branch lane (lanes nest to any depth), a spine row (time, node, markers,
  *  card and lanes) and the session card */
 import { memo, useRef } from "react";
-import type { Branch, Session, Turn } from "../lib/types";
+import type { Branch, Img, Session, Turn } from "../lib/types";
 import { base, clock, cx, day, dur, plural } from "../lib/format";
 import { Icon, Tile } from "./Icon";
 import { useImages } from "./Gallery";
@@ -10,36 +10,61 @@ import { useMorph } from "./Morph";
 
 export type Pick = (id: string, open?: boolean) => void;
 
-/** A turn at a glance: its number and your message, its worst flag, images and how long it took. Everything else is
- *  one click away, in the modal the card opens into. */
-export const Card = memo(function Card({ t, sel, onPick }: { t: Turn; sel: boolean; onPick: Pick; window: number }) {
-  const d = dur(t.end - t.start);
-  const flags = [...t.flags].sort((a, b) => (a.tone === b.tone ? 0 : a.tone === "red" ? -1 : 1));
-  const top = flags[0];
+const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+/** What a turn mostly did, for its tile */
+const did = (t: Turn) => (t.edits ? "edit" : t.commands ? "command" : t.agents ? "agent" : t.reads ? "read" : null);
+/** Thumbnails in a row, the last tile counting the rest */
+function Media({ imgs, max = 4, onOpen }: { imgs: Img[]; max?: number; onOpen: (im: Img) => void }) {
+  if (!imgs.length) return null;
+  const shown = imgs.slice(0, imgs.length > max ? max - 1 : max);
+  return (
+    <div className="c-media">
+      {shown.map((im, i) => (
+        <button type="button" key={i} className={cx("th", im.from === "you" && "by-you")} title={im.label} aria-label={`View image: ${im.label}`} onClick={() => onOpen(im)}>
+          <img src={im.src} alt="" loading="lazy" decoding="async" />
+        </button>
+      ))}
+      {imgs.length > shown.length && <span className="th-more">+{imgs.length - shown.length}</span>}
+    </div>
+  );
+}
+
+/** A turn at a glance: what it mostly did, your message and what Claude says it did, any images, how full the
+ *  context got and how it went. Everything else is one click away, in the modal the card opens into. */
+export const Card = memo(function Card({ t, sel, onPick, window }: { t: Turn; sel: boolean; onPick: Pick; window: number }) {
+  const img = useImages();
+  const k = did(t);
+  const f = t.context && window ? Math.min(1, t.context / window) : 0;
+  const status = t.red ? ["red", "Failed"] : t.amber ? ["amber", "Check"] : ["", "Done"];
+  const why = t.flags.map((x) => x.label).join("\n");
   return (
     <div className={cx("card", sel && "sel", t.red ? "is-red" : t.amber && "is-amber")} data-tid={t.id}>
       <button type="button" className="hit" onClick={() => onPick(t.id, true)} aria-label={`Open turn ${t.label}: ${t.title}`} />
-      <div className="c-top">
+      <div className="c-head">
+        {k ? <Tile k={k} kind={k} size={30} /> : <Tile k="reply" kind="turn" size={30} />}
+        <div className="c-tt">
+          <b className="c-title">{t.title}</b>
+          <span className="c-sub">{t.outcome || (t.calls ? plural(t.calls, "tool call") : "No tool calls")}</span>
+        </div>
         <span className="c-n">{t.label}</span>
-        <span className="c-title">{t.title}</span>
       </div>
+      <Media imgs={t.thumbs} onOpen={img.open} />
       <div className="c-foot">
-        {top ? (
-          <span className={`pill ${top.tone}`} title={flags.map((f) => f.label).join("\n")}>
-            <i />
-            <span>{top.label}</span>
-          </span>
+        {f > 0 ? (
+          <>
+            <span className={cx("c-bar", f > 0.8 && "hi")} title={`Context ${tok(t.context)} of ${tok(window)} tokens`}>
+              <i style={{ width: `${Math.max(3, f * 100)}%` }} />
+            </span>
+            <span className="c-fig">{tok(t.context)}/{tok(window)}</span>
+          </>
         ) : (
-          <span className="c-calls">{t.calls ? plural(t.calls, "call") : "No tool calls"}</span>
+          <span className="c-fig">{plural(t.calls, "call")}</span>
         )}
-        {flags.length > 1 && <span className="c-more">+{flags.length - 1}</span>}
-        {t.thumbs.length > 0 && (
-          <span className="c-img" title={`${t.thumbs.length} image${t.thumbs.length === 1 ? "" : "s"}`}>
-            <Icon k="image" size={12} />
-            {t.thumbs.length}
-          </span>
-        )}
-        {d && <span className="c-dur">{d}</span>}
+        <span className={cx("c-status", status[0])} title={why || undefined}>
+          <i />
+          {status[1]}
+          {t.flags.length > 1 && <em>{t.flags.length}</em>}
+        </span>
       </div>
     </div>
   );
@@ -145,22 +170,32 @@ type SessProps = { s: Session; onJumpFlag: (tone: "red" | "amber") => void; onFi
  *  modal with the rest. */
 export function SessionCard({ s, onJumpFlag, onOpen }: Omit<SessProps, "onFiles"> & { onOpen: () => void }) {
   const st = s.stats;
+  const img = useImages();
   return (
     <div className="row src">
       <i className="node src" />
       <div className="card scard">
         <button type="button" className="hit" onClick={onOpen} aria-label={`Open the session: ${s.title}`} />
-        <div className="s-head">
-          <Tile k="read" kind="turn" size={28} />
-          <div className="s-tt">
-            <b>{s.title}</b>
-            <span>
+        <div className="c-head">
+          <Tile k="read" kind="turn" size={30} />
+          <div className="c-tt">
+            <b className="c-title">{s.title}</b>
+            <span className="c-sub">
               {s.sample ? "Sample · " : ""}
-              {day(s.start)} · {plural(st.turns, "turn")} · {dur(s.end - s.start) || "–"}
+              {day(s.start)} · {clock(s.start)}
             </span>
           </div>
         </div>
-        <SessionFlags s={s} onJumpFlag={onJumpFlag} />
+        <Media imgs={[...s.images].reverse()} max={5} onOpen={img.open} />
+        <div className="c-foot">
+          <span className="c-fig">{st.turns} turns · {dur(s.end - s.start) || "–"}</span>
+          <button type="button" className="c-status red btn" disabled={!st.red} onClick={() => onJumpFlag("red")} title="Next turn with errors">
+            <i />{st.red}
+          </button>
+          <button type="button" className="c-status amber btn" disabled={!st.amber} onClick={() => onJumpFlag("amber")} title="Next turn to check">
+            <i />{st.amber}
+          </button>
+        </div>
       </div>
     </div>
   );
