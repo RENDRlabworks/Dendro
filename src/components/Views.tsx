@@ -123,6 +123,65 @@ export function PhoneSpine(p: Props) {
 
 const K_MIN = 0.25, K_MAX = 1.6;
 
+/** A curved connector from a card down into one of its branch lanes */
+type Wire = { d: string; kind: string; len: number };
+type Wires = { w: number; h: number; list: Wire[] };
+
+/** Curves from each card that has branches to each of its lanes: out of the card's left side at its header, bowing
+ *  into the gap beside it and back into the lane's left edge, so a card with several branches fans out like a node.
+ *  Measured in world units, so zoom doesn't matter. */
+function wiresIn(w: HTMLElement, k: number): Wires {
+  const wr = w.getBoundingClientRect();
+  const list: Wire[] = [];
+  for (const lanes of w.querySelectorAll<HTMLElement>(".lanes")) {
+    const card = lanes.previousElementSibling as HTMLElement | null;
+    if (!card?.classList.contains("card")) continue;
+    const cr = card.getBoundingClientRect();
+    const x0 = (cr.left - wr.left) / k, y0 = (cr.top - wr.top) / k + 24;
+    for (const lane of lanes.children) {
+      const tog = lane.querySelector<HTMLElement>(":scope > .lane-tog");
+      if (!tog) continue;
+      const r = tog.getBoundingClientRect();
+      const x1 = (r.left - wr.left) / k, y1 = (r.top + r.height / 2 - wr.top) / k;
+      const dy = y1 - y0, dx = x1 - x0;
+      /* how far the curve bows out: more for a longer drop, never past the gap to the column on the left */
+      const bow = Math.min(22, 10 + dy * 0.06);
+      const f = (n: number) => n.toFixed(1);
+      list.push({
+        d: `M${f(x0)} ${f(y0)} C${f(x0 - bow)} ${f(y0 + dy * 0.15)} ${f(x1 - bow - dx)} ${f(y1 - dy * 0.15)} ${f(x1)} ${f(y1)}`,
+        kind: lane.classList.contains("rewind") ? "rewind" : lane.classList.contains("fork") ? "fork" : "agent",
+        len: dy + 2 * bow,
+      });
+    }
+  }
+  return { w: w.scrollWidth, h: w.scrollHeight, list };
+}
+
+/** The connectors, under the cards, with a couple of dots drifting along each from the turn into its branch */
+function WireLayer({ wires }: { wires: Wires }) {
+  const still = reduced();
+  return (
+    <svg className="wires" width={wires.w} height={wires.h} aria-hidden="true">
+      {wires.list.map((x, i) => {
+        const dur = Math.max(1.8, x.len / 36);
+        return (
+          <g key={i} className={`wire ${x.kind}`}>
+            <path id={`dw-${i}`} d={x.d} />
+            {!still &&
+              [0, 1].map((j) => (
+                <circle key={j} r="1.7">
+                  <animateMotion dur={`${dur.toFixed(2)}s`} begin={`${(-j * dur) / 2}s`} repeatCount="indefinite" calcMode="linear">
+                    <mpath href={`#dw-${i}`} />
+                  </animateMotion>
+                </circle>
+              ))}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 export function DeskBoard(p: Props & { panelW: number }) {
   const { s, onView, api, panelW } = p;
   const vp = useRef<HTMLDivElement>(null), world = useRef<HTMLDivElement>(null);
@@ -131,6 +190,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
   const panelRef = useRef(panelW);
   panelRef.current = panelW;
   const [pct, setPct] = useState(100);
+  const [wires, setWires] = useState<Wires>({ w: 0, h: 0, list: [] });
 
   /* where each spine row sits on the canvas (unscaled), measured after every layout change */
   const geo = useRef<{ left: number; right: number }[]>([]);
@@ -138,7 +198,23 @@ export function DeskBoard(p: Props & { panelW: number }) {
     const w = world.current;
     if (!w) return;
     geo.current = [...w.querySelectorAll<HTMLElement>(".row[data-row]")].map((r) => ({ left: r.offsetLeft, right: r.offsetLeft + r.offsetWidth }));
+    const next = wiresIn(w, cam.current.k);
+    setWires((cur) => (cur.w === next.w && cur.h === next.h && cur.list.map((x) => x.d).join() === next.list.map((x) => x.d).join() ? cur : next));
   }, []);
+  /* cards change height when fonts arrive and lanes open with a short slide: measure again when things settle */
+  useEffect(() => {
+    const w = world.current;
+    if (!w || typeof ResizeObserver !== "function") return;
+    const rows = w.querySelector(".rows");
+    if (!rows) return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(rows);
+    return () => ro.disconnect();
+  }, [measure, s]);
+  useEffect(() => {
+    const id = setTimeout(measure, 220);
+    return () => clearTimeout(id);
+  }, [p.expanded, measure]);
 
   const apply = useCallback(() => {
     const { x, y, k } = cam.current, v = vp.current, w = world.current;
@@ -337,6 +413,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
       }}
     >
       <div className="world" ref={world}>
+        <WireLayer wires={wires} />
         <Rows {...p} desk />
       </div>
       <div className="zoom" style={{ right: panelW + 16 }}>

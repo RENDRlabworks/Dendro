@@ -27,6 +27,8 @@
   --ln: light-dark(rgba(20, 20, 26, .10), rgba(255, 255, 255, .08));
   --ln2: light-dark(rgba(20, 20, 26, .17), rgba(255, 255, 255, .14));
   --dot: light-dark(rgba(20, 20, 26, .09), rgba(255, 255, 255, .07));
+  --wire: light-dark(rgba(20, 20, 26, .28), rgba(255, 255, 255, .24));
+  --spark: light-dark(#4f4f55, #f4f4f2);
   --hover: light-dark(rgba(20, 20, 26, .035), rgba(255, 255, 255, .035));
 
   --ac: light-dark(#4c6a96, #86a3cc);

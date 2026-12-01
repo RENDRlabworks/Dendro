@@ -560,3 +560,13 @@ code, pre { font-family: var(--code); }
 .scrim.dim.closing { animation: fade-out 400ms var(--ease) forwards; }
 @media (prefers-reduced-motion: reduce) { .scrim.dim, .scrim.dim.closing { animation-duration: 120ms; } }
 .detail.sheet .dt-status { display: none; }
+
+/* ---------- desktop connectors: curves from a turn into its branches, with dots drifting along them ---------- */
+.wires { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.wire path { fill: none; stroke: var(--wire); stroke-width: 1.25; stroke-linecap: round; }
+.wire.rewind path { stroke-dasharray: 3 4; }
+.wire.fork path { stroke: var(--ac-line); }
+.wire circle { fill: var(--spark); filter: drop-shadow(0 0 2.5px var(--spark)); }
+.wire.fork circle { fill: var(--ac); filter: drop-shadow(0 0 2.5px var(--ac)); }
+.rows.desk .lane { margin-left: 12px; padding-left: 0; }
+.rows.desk .lane::before, .rows.desk .lane::after { display: none; }
