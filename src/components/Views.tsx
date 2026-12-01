@@ -15,7 +15,7 @@ type Props = {
   onPick: Pick;
   onView: (v: [number, number]) => void;
   onJumpFlag: (tone: "red" | "amber") => void;
-  onFiles: (file?: string) => void;
+  onSession: () => void;
   api: React.RefObject<ViewApi | null>;
 };
 
@@ -33,10 +33,10 @@ const subtree = (t: Turn, out: string[] = []) => {
   return out;
 };
 
-function Rows({ s, selId, expanded, onToggle, onPick, onJumpFlag, onFiles, desk }: Omit<Props, "onView" | "api"> & { desk: boolean }) {
+function Rows({ s, selId, expanded, onToggle, onPick, onJumpFlag, onSession, desk }: Omit<Props, "onView" | "api"> & { desk: boolean }) {
   return (
     <div className={desk ? "rows desk" : "rows phone"}>
-      <SessionCard s={s} onJumpFlag={onJumpFlag} onFiles={onFiles} />
+      <SessionCard s={s} onJumpFlag={onJumpFlag} onOpen={onSession} />
       {s.turns.map((t, i) => {
         const mine = subtree(t).filter((id) => expanded.has(id));
         return (

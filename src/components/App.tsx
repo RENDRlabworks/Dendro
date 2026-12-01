@@ -12,6 +12,8 @@ import { FilesPanel, Search } from "./Find";
 import { zipToFiles } from "../lib/zip";
 import { Icon } from "./Icon";
 import { Rail } from "./Rail";
+import { SessionPanel } from "./Cards";
+import { MORPH_OUT_MS } from "./Morph";
 import { DeskBoard, PhoneSpine, type ViewApi } from "./Views";
 
 const PANEL_W = 460;
@@ -63,6 +65,8 @@ export function App() {
   const [gallery, setGallery] = useState(false);
   /** The Files panel, and the file it should scroll to */
   const [files, setFiles] = useState<{ focus?: string } | null>(null);
+  /* the session card, opened into its modal */
+  const [sess, setSess] = useState(false);
   /** Bumped by Next flag so an open detail scrolls to what was flagged */
   const [flagFocus, setFlagFocus] = useState(0);
   const [byTime, setByTime] = useState(() => {
@@ -197,6 +201,7 @@ export function App() {
       setOpen(true);
       setGallery(false);
       setFiles(null);
+      setSess(false);
       setClosing(false);
     }
   }, []);
@@ -208,21 +213,32 @@ export function App() {
       return n;
     });
   }, []);
+  /* a modal (desktop) shrinks back into its card before it goes; side panels and sheets just slide away */
+  const modal = !mobile && !gallery && !files && (open || sess);
   const close = useCallback(() => {
-    if (!open && !gallery && !files) return;
+    if (!open && !gallery && !files && !sess) return;
     setClosing(true);
     setTimeout(() => {
       setOpen(false);
       setGallery(false);
       setFiles(null);
+      setSess(false);
       setClosing(false);
-    }, 150);
-  }, [open, gallery, files]);
+    }, modal ? MORPH_OUT_MS : 150);
+  }, [open, gallery, files, sess, modal]);
   const openFiles = useCallback((focus?: string) => {
     setOpen(false);
     setGallery(false);
+    setSess(false);
     setClosing(false);
     setFiles({ focus });
+  }, []);
+  const openSession = useCallback(() => {
+    setOpen(false);
+    setGallery(false);
+    setFiles(null);
+    setClosing(false);
+    setSess(true);
   }, []);
   const step = useCallback((d: 1 | -1) => {
     if (!s || !nav.length) return;
@@ -260,6 +276,7 @@ export function App() {
     setLb(null);
     setGallery(false);
     setFiles(null);
+    setSess(false);
     setOpen(true);
     setClosing(false);
     go(id);
@@ -276,6 +293,7 @@ export function App() {
       setOpen(false);
       setGallery(false);
       setFiles(null);
+      setSess(false);
       setExpanded(new Set(lane ? [lane.id] : []));
       if (fork) {
         setSelId(fork.id);
@@ -291,6 +309,7 @@ export function App() {
     gallery: () => {
       setOpen(false);
       setFiles(null);
+      setSess(false);
       setClosing(false);
       setGallery(true);
     },
@@ -322,8 +341,8 @@ export function App() {
 
   const flagPos = sel && sel.flags.length ? flagged.findIndex((t) => t.id === sel.id) + 1 : 0;
   const tone = s ? (s.stats.red ? "red" : s.stats.amber ? "amber" : "") : "";
-  const panelOpen = (open && !!sel) || gallery || !!files;
-  const panelW = !mobile && panelOpen ? PANEL_W : 0;
+  const panelOpen = (open && !!sel) || gallery || !!files || sess;
+  const panelW = !mobile && (gallery || !!files) ? PANEL_W : 0;
   const toggleTime = () =>
     setByTime((v) => {
       try {
@@ -431,16 +450,17 @@ export function App() {
 
       <main className="stage">
         {mobile ? (
-          <PhoneSpine s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} onFiles={openFiles} api={api} />
+          <PhoneSpine s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} onSession={openSession} api={api} />
         ) : (
-          <DeskBoard s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} onFiles={openFiles} api={api} panelW={panelW} />
+          <DeskBoard s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} onSession={openSession} api={api} panelW={panelW} />
         )}
         <Rail turns={s.turns} view={view} vertical={mobile} onJump={railJump} right={panelW} byTime={byTime} onTime={toggleTime} />
-        {panelOpen && mobile && <div className={cx("scrim", closing && "closing")} onClick={close} />}
+        {panelOpen && (mobile || modal) && <div className={cx("scrim", modal && "dim", closing && "closing")} onClick={close} />}
         {open && sel && !gallery && !files && (
           <Detail s={s} t={sel} mobile={mobile} closing={closing} onClose={close} onStep={step} onBranch={showBranch} onGo={go} focus={flagFocus} />
         )}
         {gallery && <Gallery s={s} mobile={mobile} closing={closing} onClose={close} onGo={openTurn} />}
+        {sess && !gallery && !files && <SessionPanel s={s} mobile={mobile} closing={closing} onClose={close} onJumpFlag={(t) => nextFlag(1, t)} onFiles={openFiles} />}
         {files && <FilesPanel s={s} mobile={mobile} closing={closing} focus={files.focus} onClose={close} onGo={openTurn} />}
       </main>
 

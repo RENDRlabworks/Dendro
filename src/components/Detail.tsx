@@ -1,5 +1,6 @@
 /** A turn in full: the prompt and its images, Claude's words, and every tool call as a row that opens to input and
- *  output. A bottom sheet on the phone, a side panel on the desktop. */
+ *  output. A bottom sheet on the phone; on the desktop the card opens into a modal, the turn on the left and its
+ *  facts in a column on the right. */
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Item, Session, ToolCall, Turn } from "../lib/types";
 import { hunkLines, lineDiff, type DLine } from "../lib/diff";
@@ -7,6 +8,7 @@ import { base, clock, cx, dur, plural } from "../lib/format";
 import { Icon, Tile, iconFor } from "./Icon";
 import { Missing, Strip, useImages } from "./Gallery";
 import { reduced } from "./Views";
+import { useMorph } from "./Morph";
 
 type Props = {
   s: Session;
@@ -291,6 +293,8 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo,
   const img = useImages();
   const claudeImgs = t.thumbs.filter((i) => i.from === "claude");
   const body = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLElement>(null);
+  useMorph(root, `[data-tid="${CSS.escape(t.id)}"]`, closing, !mobile);
   const [filter, setFilter] = useState<Filter>("all");
   const scrollTo = (sel: string) => {
     const el = body.current?.querySelector<HTMLElement>(sel);
@@ -326,32 +330,9 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo,
     else scrollTo(`[data-flag=${tone}]`);
   };
 
-  return (
-    <aside className={cx("detail", mobile ? "sheet" : "side", closing && "closing")} aria-label={head}>
-      {mobile && <button type="button" className="grab" onClick={onClose} aria-label="Close" />}
-      <div className="dt-head">
-        <Tile k={t.lane === "main" ? "turn" : t.lane} kind={t.lane === "main" ? "turn" : t.lane} size={30} />
-        <div className="dt-tt">
-          <b>{head}</b>
-          <span>
-            {clock(t.start)}
-            {d && ` · ${d}`}
-            {t.lane !== "main" && parent && (
-              <>
-                {" · from "}
-                <button type="button" className="lnk" onClick={() => onGo(parent.id)}>turn {parent.label}</button>
-              </>
-            )}
-          </span>
-        </div>
-        <div className="dt-nav">
-          <button type="button" className="ib" onClick={() => onStep(-1)} aria-label="Previous turn"><Icon k="up" size={16} /></button>
-          <button type="button" className="ib" onClick={() => onStep(1)} aria-label="Next turn"><Icon k="down" size={16} /></button>
-          <button type="button" className="ib" onClick={onClose} aria-label="Close"><Icon k="x" size={16} /></button>
-        </div>
-      </div>
-      <div className="dt-body" ref={body}>
-        <div className="facts">
+  const status = t.red ? ["red", "Has errors"] : t.amber ? ["amber", "Worth a check"] : ["quiet", "No flags"];
+  const facts = (
+    <div className="facts">
           <div className="dr">
             <span className="k">Calls</span>
             <span className="v">
@@ -417,8 +398,10 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo,
               </span>
             </div>
           )}
-        </div>
-
+    </div>
+  );
+  const main = (
+    <>
         {replacedBy && (
           <div className="rewrote">
             <div className="io-l">You rewound and rewrote this message as <button type="button" className="lnk" onClick={() => onGo(replacedBy.id)}>turn {replacedBy.n}</button></div>
@@ -462,7 +445,45 @@ export function Detail({ s, t, mobile, closing, onClose, onStep, onBranch, onGo,
             ? shown.map((c) => <ToolRow key={c.id} c={c} onBranch={onBranch} />)
             : fold(t.items).map((b, k) => (b.k === "reads" ? <ReadGroup key={k} calls={b.calls} onBranch={onBranch} /> : <ItemView key={k} it={b.it} onBranch={onBranch} />))}
         </div>
+    </>
+  );
+
+  return (
+    <aside ref={root} className={cx("detail", mobile ? "sheet" : "modal", closing && "closing")} aria-label={head} aria-modal={!mobile || undefined} role={mobile ? undefined : "dialog"}>
+      {mobile && <button type="button" className="grab" onClick={onClose} aria-label="Close" />}
+      <div className="dt-head">
+        <Tile k={t.lane === "main" ? "turn" : t.lane} kind={t.lane === "main" ? "turn" : t.lane} size={30} />
+        <div className="dt-tt">
+          <b>{head}</b>
+          <span>
+            {clock(t.start)}
+            {d && ` · ${d}`}
+            {t.lane !== "main" && parent && (
+              <>
+                {" · from "}
+                <button type="button" className="lnk" onClick={() => onGo(parent.id)}>turn {parent.label}</button>
+              </>
+            )}
+          </span>
+        </div>
+        <span className={cx("pill", "dt-status", status[0])}><i />{status[1]}</span>
+        <div className="dt-nav">
+          <button type="button" className="ib" onClick={() => onStep(-1)} aria-label="Previous turn"><Icon k="up" size={16} /></button>
+          <button type="button" className="ib" onClick={() => onStep(1)} aria-label="Next turn"><Icon k="down" size={16} /></button>
+          <button type="button" className="ib" onClick={onClose} aria-label="Close"><Icon k="x" size={16} /></button>
+        </div>
       </div>
+      {mobile ? (
+        <div className="dt-body" ref={body}>
+          {facts}
+          {main}
+        </div>
+      ) : (
+        <div className="dt-cols">
+          <div className="dt-body" ref={body}>{main}</div>
+          <div className="dt-side">{facts}</div>
+        </div>
+      )}
     </aside>
   );
 }
