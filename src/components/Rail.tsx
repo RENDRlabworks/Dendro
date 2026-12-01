@@ -1,12 +1,13 @@
 /** The signature minimap: a thin rail with one tick per turn, flagged ticks coloured, the visible range shaded.
  *  Tap to glide to a turn; press and drag to scrub. Ticks can be spaced by time, so stalls and long turns show as
- *  gaps. It runs down the right edge, beside the vertical spine, and moves left of the side panel when that is open. */
+ *  gaps. On the phone it runs down the right edge; on the desktop it runs along the bottom, under the horizontal spine,
+ *  and stops at the side panel when that is open. */
 import { memo, useMemo, useRef, useState } from "react";
 import type { Turn } from "../lib/types";
 import { clamp, cx } from "../lib/format";
 import { Icon } from "./Icon";
 
-type Props = { turns: Turn[]; view: [number, number]; onJump: (i: number, smooth: boolean) => void; right?: number; byTime: boolean; onTime: () => void };
+type Props = { turns: Turn[]; view: [number, number]; vertical: boolean; onJump: (i: number, smooth: boolean) => void; right?: number; byTime: boolean; onTime: () => void };
 
 const deep = (t: Turn): boolean => t.red || t.branches.some((b) => b.turns.some(deep));
 const warm = (t: Turn): boolean => t.amber || t.branches.some((b) => b.turns.some(warm));
@@ -23,7 +24,7 @@ function positions(turns: Turn[], byTime: boolean) {
   return turns.map((t) => 0.01 + 0.98 * clamp((t.start - t0) / span, 0, 1));
 }
 
-const Ticks = memo(function Ticks({ turns, pos }: { turns: Turn[]; pos: number[] }) {
+const Ticks = memo(function Ticks({ turns, pos, vertical }: { turns: Turn[]; pos: number[]; vertical: boolean }) {
   const ticks = useMemo(() => {
     if (turns.length <= BINS) return turns.map((t, i) => ({ key: t.id, p: pos[i], tone: tone(t) }));
     const bins = new Map<number, { p: number; tone: string; n: number }>();
@@ -40,13 +41,13 @@ const Ticks = memo(function Ticks({ turns, pos }: { turns: Turn[]; pos: number[]
   return (
     <>
       {ticks.map((x) => (
-        <i key={x.key} className={cx("tick", x.tone)} style={{ top: `${x.p * 100}%` }} />
+        <i key={x.key} className={cx("tick", x.tone)} style={vertical ? { top: `${x.p * 100}%` } : { left: `${x.p * 100}%` }} />
       ))}
     </>
   );
 });
 
-export function Rail({ turns, view, onJump, right = 0, byTime, onTime }: Props) {
+export function Rail({ turns, view, vertical, onJump, right = 0, byTime, onTime }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<number | null>(null);
   const down = useRef<{ i: number; moved: boolean } | null>(null);
@@ -55,7 +56,7 @@ export function Rail({ turns, view, onJump, right = 0, byTime, onTime }: Props) 
   /** The turn nearest the pointer */
   const at = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect();
-    const f = (e.clientY - r.top) / r.height;
+    const f = vertical ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
     let best = 0;
     for (let i = 1; i < pos.length; i++) if (Math.abs(pos[i] - f) < Math.abs(pos[best] - f)) best = i;
     return best;
@@ -64,8 +65,9 @@ export function Rail({ turns, view, onJump, right = 0, byTime, onTime }: Props) 
   const lo = clamp(Math.min(a, b), 0, N - 1), hi = clamp(Math.max(a, b), 0, N - 1);
   const half = 0.5 / N;
   const top = Math.max(0, (pos[lo] ?? 0) - half), bottom = Math.min(1, (pos[hi] ?? 0) + half);
+  const span = `${Math.max(0.4, (bottom - top) * 100)}%`;
   return (
-    <div className="rail v" style={right ? { right } : undefined}>
+    <div className={cx("rail", vertical ? "v" : "h")} style={right ? { right } : undefined}>
       <div
         ref={ref}
         className={cx("rail-hit", drag != null && "drag")}
@@ -111,11 +113,11 @@ export function Rail({ turns, view, onJump, right = 0, byTime, onTime }: Props) 
         }}
       >
         <div className="rail-track">
-          <Ticks turns={turns} pos={pos} />
-          <div className="rail-view" style={{ top: `${top * 100}%`, height: `${Math.max(0.4, (bottom - top) * 100)}%` }} />
+          <Ticks turns={turns} pos={pos} vertical={vertical} />
+          <div className="rail-view" style={vertical ? { top: `${top * 100}%`, height: span } : { left: `${top * 100}%`, width: span }} />
         </div>
         {drag != null && turns[drag] && (
-          <div className="rail-bub" style={{ top: `${pos[drag] * 100}%` }}>
+          <div className="rail-bub" style={vertical ? { top: `${pos[drag] * 100}%` } : { left: `${pos[drag] * 100}%` }}>
             <b>{turns[drag].label}</b>
             <span>{turns[drag].title}</span>
           </div>

@@ -1,4 +1,5 @@
-/** The two ways the spine is laid out: a vertical scroll on the phone, a pannable, zoomable board on the desktop */
+/** The two ways the spine is laid out: a vertical scroll on the phone, a left-to-right spine on a pannable, zoomable
+ *  board on the desktop */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Session, Turn } from "../lib/types";
 import { clamp } from "../lib/format";
@@ -121,8 +122,6 @@ export function PhoneSpine(p: Props) {
 /* ---------------- desktop ---------------- */
 
 const K_MIN = 0.25, K_MAX = 1.6;
-/** Where the spine's cards start, so a jump back to the spine can line them up */
-const SPINE_X = 24;
 
 export function DeskBoard(p: Props & { panelW: number }) {
   const { s, onView, api, panelW } = p;
@@ -134,11 +133,11 @@ export function DeskBoard(p: Props & { panelW: number }) {
   const [pct, setPct] = useState(100);
 
   /* where each spine row sits on the canvas (unscaled), measured after every layout change */
-  const geo = useRef<{ top: number; bottom: number }[]>([]);
+  const geo = useRef<{ left: number; right: number }[]>([]);
   const measure = useCallback(() => {
     const w = world.current;
     if (!w) return;
-    geo.current = [...w.querySelectorAll<HTMLElement>(".row[data-row]")].map((r) => ({ top: r.offsetTop, bottom: r.offsetTop + r.offsetHeight }));
+    geo.current = [...w.querySelectorAll<HTMLElement>(".row[data-row]")].map((r) => ({ left: r.offsetLeft, right: r.offsetLeft + r.offsetWidth }));
   }, []);
 
   const apply = useCallback(() => {
@@ -149,11 +148,11 @@ export function DeskBoard(p: Props & { panelW: number }) {
     v.style.backgroundSize = `${24 * k}px ${24 * k}px`;
     const g = geo.current;
     if (!g.length) return;
-    const y0 = -y / k + 8, y1 = (v.clientHeight - y) / k - 8;
-    let a = g.findIndex((r) => r.bottom > y0);
+    const x0 = -x / k + 8, x1 = (v.clientWidth - panelRef.current - x) / k - 8;
+    let a = g.findIndex((r) => r.right > x0);
     if (a < 0) a = g.length - 1;
     let b = a;
-    while (b + 1 < g.length && g[b + 1].top < y1) b++;
+    while (b + 1 < g.length && g[b + 1].left < x1) b++;
     onView([a, b]);
   }, [onView]);
 
@@ -161,7 +160,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
   const bound = useCallback(() => {
     const v = vp.current, w = world.current, c = cam.current;
     if (!v || !w) return;
-    const ww = w.scrollWidth * c.k, wh = w.scrollHeight * c.k, W = v.clientWidth - panelRef.current, H = v.clientHeight;
+    const ww = w.scrollWidth * c.k, wh = w.scrollHeight * c.k, W = v.clientWidth - panelRef.current, H = v.clientHeight - 26;
     c.x = clamp(c.x, Math.min(0, W - ww - 120), 120);
     c.y = clamp(c.y, Math.min(0, H - wh - 80), 60);
   }, []);
@@ -216,14 +215,14 @@ export function DeskBoard(p: Props & { panelW: number }) {
         if (!v || !w || !el) return;
         const c = cam.current, wr = w.getBoundingClientRect(), er = el.getBoundingClientRect();
         const wx = (er.left - wr.left) / c.k, wy = (er.top - wr.top) / c.k, ew = er.width / c.k, eh = er.height / c.k;
-        const W = v.clientWidth - panelRef.current - 32, H = v.clientHeight;
-        /* only move along an axis where the card is out of view: back to the spine for a spine card, centred for a
-           branch card; vertically, the card lands a fifth of the way down */
+        const W = v.clientWidth - panelRef.current, H = v.clientHeight - 26;
+        /* only move along an axis where the card is out of view: sideways, the card is centred; vertically, back up
+           to the spine for a spine card, a fifth of the way down for a branch card */
         const left = c.x + wx * c.k, top = c.y + wy * c.k;
         const inX = left >= 8 && left + ew * c.k <= W - 8, inY = top >= 8 && top + eh * c.k <= H - 8;
         const onSpine = !el.closest(".lanes");
-        const tx = inX ? c.x : onSpine ? Math.min(0, SPINE_X - (wx - 72) * c.k) : W / 2 - (wx + ew / 2) * c.k;
-        const ty = inY ? c.y : Math.min(0, H * 0.2 - wy * c.k);
+        const tx = inX ? c.x : W / 2 - (wx + ew / 2) * c.k;
+        const ty = inY ? c.y : onSpine ? 0 : Math.min(0, H * 0.2 - wy * c.k);
         if (smooth) glide(tx, ty);
         else {
           stop();
@@ -234,7 +233,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
     };
   }, [api, apply, glide]);
 
-  /* wheel: trackpad scroll pans both ways, a mouse wheel pans down the spine (shift for sideways), ctrl / pinch zooms */
+  /* wheel: trackpad scroll pans both ways, a mouse wheel pans along the spine (shift for up and down), ctrl / pinch zooms */
   useEffect(() => {
     const v = vp.current!;
     const onWheel = (e: WheelEvent) => {
@@ -248,7 +247,9 @@ export function DeskBoard(p: Props & { panelW: number }) {
       }
       const line = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? v.clientWidth : 1;
       let dx = e.deltaX * line, dy = e.deltaY * line;
-      if (e.shiftKey && dx === 0) [dx, dy] = [dy, 0];
+      const wd = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+      const mouse = e.deltaMode !== 0 || (!!wd && wd % 120 === 0 && Math.abs(wd) !== Math.abs(e.deltaY) * 3 && dx === 0);
+      if (mouse && dx === 0 && !e.shiftKey) [dx, dy] = [dy, 0];
       cam.current.x -= dx;
       cam.current.y -= dy;
       bound();
@@ -338,7 +339,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
       <div className="world" ref={world}>
         <Rows {...p} desk />
       </div>
-      <div className="zoom" style={{ right: panelW + 40 }}>
+      <div className="zoom" style={{ right: panelW + 16 }}>
         <button type="button" onClick={() => zoomBtn(1 / 1.2)} aria-label="Zoom out"><Icon k="minus" size={14} /></button>
         <button type="button" className="zpct" onClick={() => { const c = cam.current; glide(c.x, c.y, 1); setPct(100); }} aria-label="Reset zoom">{pct}%</button>
         <button type="button" onClick={() => zoomBtn(1.2)} aria-label="Zoom in"><Icon k="plus" size={14} /></button>
