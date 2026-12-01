@@ -21,7 +21,7 @@ Everything happens in the browser. There is no server and no AI; files are parse
 | Navigation | Scroll; the rail on the right edge | Drag or scroll to pan in any direction (a mouse wheel pans along the spine, `Shift` + wheel up and down), pinch or `Ctrl` + wheel to zoom; the rail along the bottom |
 | Detail | Bottom sheet | The card opens into a modal; images and files open in a side panel |
 
-Dendro is built desktop-first; the phone layout is for a quick look.
+Dendro is built desktop-first and dark by default; the phone layout is for a quick look.
 
 The rail has one tick per turn, with flagged turns in red or amber and the visible range shaded. Tap it to glide to a turn, or press and drag to scrub.
 

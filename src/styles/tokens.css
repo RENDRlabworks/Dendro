@@ -3,9 +3,10 @@
    PICTURE the spine itself, with the minimap rail as its signature
    COLOUR neutral greys, one muted blue for the spine and selection, red and amber only for flags
    TYPE Host Grotesk throughout; system monospace only inside code and diffs
+   THEME dark by default, like the node board it comes from; data-theme="light" brings the light palette back
    LAYOUT desktop: a left-to-right board under a slim header, detail as a side panel; phone: a vertical spine, detail as a sheet */
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
   --ui: "Host Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --code: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --r: 6px;
