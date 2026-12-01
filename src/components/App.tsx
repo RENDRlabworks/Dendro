@@ -460,7 +460,7 @@ export function App() {
           <Detail s={s} t={sel} mobile={mobile} closing={closing} onClose={close} onStep={step} onBranch={showBranch} onGo={go} focus={flagFocus} />
         )}
         {gallery && <Gallery s={s} mobile={mobile} closing={closing} onClose={close} onGo={openTurn} />}
-        {sess && !gallery && !files && <SessionPanel s={s} mobile={mobile} closing={closing} onClose={close} onJumpFlag={(t) => nextFlag(1, t)} onFiles={openFiles} />}
+        {sess && !gallery && !files && <SessionPanel s={s} mobile={mobile} closing={closing} onClose={close} onJumpFlag={(t) => nextFlag(1, t)} onFiles={openFiles} onGo={openTurn} />}
         {files && <FilesPanel s={s} mobile={mobile} closing={closing} focus={files.focus} onClose={close} onGo={openTurn} />}
       </main>
 

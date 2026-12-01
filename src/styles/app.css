@@ -588,3 +588,16 @@ code, pre { font-family: var(--code); }
 .g-tile:hover img, .g-tile:focus-visible img { box-shadow: 0 0 0 1.5px var(--ac); transform: translateY(-1px); }
 .g-tile.by-you img { box-shadow: inset 0 0 0 1px var(--ac-line); }
 .g-tile span { padding: 0 2px; color: var(--t3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- the session's images, folding open under their row ---------- */
+.s-gal .s-imgs .chev { transition: transform 360ms cubic-bezier(.16, 1, .3, 1); }
+.s-gal.open .s-imgs .chev { transform: rotate(90deg); }
+.s-gal-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 420ms cubic-bezier(.16, 1, .3, 1); }
+.s-gal.open .s-gal-body { grid-template-rows: 1fr; }
+.s-gal-in { min-height: 0; overflow: hidden; padding: 0 2px; opacity: 0; transform: translateY(-6px); transition: opacity 200ms ease, transform 420ms cubic-bezier(.16, 1, .3, 1); }
+.s-gal.open .s-gal-in { opacity: 1; transform: none; transition-delay: 80ms; }
+.s-gal-in > :first-child { margin-top: 12px; }
+.s-gal-in .g-turn { margin-bottom: 16px; }
+.s-gal-in .missing { margin-bottom: 12px; }
+@media (prefers-reduced-motion: reduce) { .s-gal-body, .s-gal-in, .s-gal .s-imgs .chev { transition: none; } }
+.s-gal-in .g-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }

@@ -96,9 +96,41 @@ export function Lightbox({ s, index, onIndex, onClose, onGo }: { s: Session; ind
   );
 }
 
+function TurnHead({ t, onGo }: { t: Turn; onGo: (turnId: string) => void }) {
+  return (
+    <button type="button" className="g-h" onClick={() => onGo(t.id)}>
+      <span className="c-n">{t.label}</span>
+      <span className="g-t">{t.title}</span>
+      <Icon k="chev" size={14} className="chev" />
+    </button>
+  );
+}
+
+/** Every image as a thumbnail tile, grouped under the turn that made it: a tile opens the viewer, a heading the turn */
+export function GalleryGrid({ s, onGo }: { s: Session; onGo: (turnId: string) => void }) {
+  const { open } = useImages();
+  return (
+    <>
+      {s.order.filter((t) => t.thumbs.length).map((t) => (
+        <section className="g-turn" key={t.id}>
+          <TurnHead t={t} onGo={onGo} />
+          <div className="g-grid">
+            {t.thumbs.map((im, i) => (
+              <button type="button" key={i} className={cx("g-tile", im.from === "you" && "by-you")} onClick={() => open(im)} title={im.label} aria-label={`View image: ${im.label}`}>
+                <img src={im.src} alt="" loading="lazy" decoding="async" />
+                <span>{im.from === "you" ? "Your image" : im.label}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+
 /** Every image in the session, grouped under the turn that made it */
 export function Gallery({ s, mobile, closing, onClose, onGo }: { s: Session; mobile: boolean; closing: boolean; onClose: () => void; onGo: (turnId: string) => void }) {
-  const { addImages, open } = useImages();
+  const { addImages } = useImages();
   const groups = s.order.filter((t) => t.thumbs.length);
   const root = useRef<HTMLElement>(null);
   /* on the desktop it grows out of the session card's images, like any card into its modal */
@@ -119,27 +151,14 @@ export function Gallery({ s, mobile, closing, onClose, onGo }: { s: Session; mob
       <div className="dt-body">
         {s.missing > 0 && <Missing n={s.missing} files={s.missingFiles} onAdd={addImages} />}
         {!groups.length && <p className="g-empty">No images in this session yet. Screenshots Claude opens, images tools return and SVGs it writes all show here.</p>}
-        {groups.map((t) => (
-          <section className="g-turn" key={t.id}>
-            <button type="button" className="g-h" onClick={() => onGo(t.id)}>
-              <span className="c-n">{t.label}</span>
-              <span className="g-t">{t.title}</span>
-              <Icon k="chev" size={14} className="chev" />
-            </button>
-            {mobile ? (
-              <Strip images={t.thumbs} big />
-            ) : (
-              <div className="g-grid">
-                {t.thumbs.map((im, i) => (
-                  <button type="button" key={i} className={cx("g-tile", im.from === "you" && "by-you")} onClick={() => open(im)} title={im.label} aria-label={`View image: ${im.label}`}>
-                    <img src={im.src} alt="" loading="lazy" decoding="async" />
-                    <span>{im.from === "you" ? "Your image" : im.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-        ))}
+        {mobile
+          ? groups.map((t) => (
+              <section className="g-turn" key={t.id}>
+                <TurnHead t={t} onGo={onGo} />
+                <Strip images={t.thumbs} big />
+              </section>
+            ))
+          : <GalleryGrid s={s} onGo={onGo} />}
       </div>
     </aside>
   );

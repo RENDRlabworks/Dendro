@@ -1,10 +1,10 @@
 /** The pieces on the spine: a turn card, a branch lane (lanes nest to any depth), a spine row (time, node, markers,
  *  card and lanes) and the session card */
-import { memo, useRef } from "react";
+import { memo, useRef, useState } from "react";
 import type { Branch, Img, Session, Turn } from "../lib/types";
 import { base, clock, cx, day, dur, plural } from "../lib/format";
 import { Icon, Tile } from "./Icon";
-import { useImages } from "./Gallery";
+import { GalleryGrid, Missing, useImages } from "./Gallery";
 import { useLines } from "./LineCtx";
 import { useMorph } from "./Morph";
 
@@ -216,9 +216,10 @@ function SessionFlags({ s, onJumpFlag }: { s: Session; onJumpFlag: SessProps["on
 }
 
 /** The session in full: lines, images and files on the left, the totals on the right */
-export function SessionPanel({ s, onJumpFlag, onFiles, mobile, closing, onClose }: SessProps & { mobile: boolean; closing: boolean; onClose: () => void }) {
+export function SessionPanel({ s, onJumpFlag, onFiles, onGo, mobile, closing, onClose }: SessProps & { onGo: (turnId: string) => void; mobile: boolean; closing: boolean; onClose: () => void }) {
   const st = s.stats;
   const img = useImages();
+  const [imgs, setImgs] = useState(false);
   const lines = useLines();
   const root = useRef<HTMLElement>(null);
   useMorph(root, ".scard", closing, !mobile);
@@ -262,7 +263,8 @@ export function SessionPanel({ s, onJumpFlag, onFiles, mobile, closing, onClose 
         </div>
       )}
       {(s.images.length > 0 || s.missing > 0) && (
-        <button type="button" className="s-imgs" onClick={img.gallery}>
+        <div className={cx("s-gal", imgs && "open")}>
+        <button type="button" className="s-imgs" onClick={() => setImgs((v) => !v)} aria-expanded={imgs}>
           <span className="s-stack">
             {s.images.slice(-3).map((im, i) => <img key={i} src={im.src} alt="" loading="lazy" />)}
           </span>
@@ -272,6 +274,14 @@ export function SessionPanel({ s, onJumpFlag, onFiles, mobile, closing, onClose 
           </span>
           <Icon k="chev" size={14} className="chev" />
         </button>
+        {/* the images fold open under the row, in this modal */}
+        <div className="s-gal-body" inert={!imgs || undefined}>
+          <div className="s-gal-in">
+            {s.missing > 0 && <Missing n={s.missing} files={s.missingFiles} onAdd={img.addImages} />}
+            <GalleryGrid s={s} onGo={onGo} />
+          </div>
+        </div>
+        </div>
       )}
       {st.files.length > 0 && (
         <div className="s-files">
