@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "start": "npm run build && node bin/dendro.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
@@ -19,5 +20,11 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vite-plugin-singlefile": "^2.3.4"
+  },
+  "bin": {
+    "dendro": "bin/dendro.mjs"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

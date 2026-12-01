@@ -153,4 +153,6 @@ export type Session = {
   missing: number;
   missingFiles: string[];
   sample?: boolean;
+  /** Read again after Claude wrote to it (followed live): the board keeps its place */
+  refresh?: boolean;
 };

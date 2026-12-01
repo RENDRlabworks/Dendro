@@ -10,6 +10,7 @@ import { Gallery, ImageCtx, Lightbox } from "./Gallery";
 import { LineCtx } from "./LineCtx";
 import { FilesPanel, Search } from "./Find";
 import { zipToFiles } from "../lib/zip";
+import { ago, hasBridge, keyInUrl, listLocal, projectName, readLocal, setKeyInUrl, watchLocal, type LocalSession } from "../lib/bridge";
 import { Icon } from "./Icon";
 import { Rail } from "./Rail";
 import { SessionPanel } from "./Cards";
@@ -84,8 +85,14 @@ export function App() {
   const api = useRef<ViewApi | null>(null);
   const fileIn = useRef<HTMLInputElement>(null);
   const pend = useRef<{ id: string; smooth: boolean } | null>(null);
+  /** The session on this computer being followed live (through the local bridge), as "project/id" */
+  const [live, setLive] = useState<string | null>(null);
+  /** Sessions on this computer, when Dendro runs through the local bridge (null: no bridge) */
+  const [local, setLocal] = useState<LocalSession[] | null>(null);
+  /** Another session on this computer just finished a turn (from the Claude Code hook) */
+  const [notice, setNotice] = useState<{ key: string; title: string } | null>(null);
 
-  const load = useCallback(async (src: File[] | Input[], sample = false) => {
+  const load = useCallback(async (src: File[] | Input[], sample = false, liveKey: string | null = null) => {
     if (!src.length) return;
     setBusy(true);
     setErr(null);
@@ -134,12 +141,96 @@ export function App() {
       setFiles(null);
       setLb(null);
       setExpanded(new Set());
-      if (!sample) setRecent(addRecent({ names: inputs.map((i) => i.name), date: new Date().toISOString(), turns: next.turns.length }));
+      setLive(liveKey);
+      setKeyInUrl(liveKey);
+      if (!sample && !liveKey) setRecent(addRecent({ names: inputs.map((i) => i.name), date: new Date().toISOString(), turns: next.turns.length }));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
+  }, [s]);
+
+  /* sessions on this computer, through the local bridge */
+  const openLocal = useCallback(async (key: string) => {
+    setNotice(null);
+    try {
+      const inputs = await readLocal(key);
+      await load(inputs, false, key);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setKeyInUrl(null);
+    }
+  }, [load]);
+  /* Claude wrote to the session being followed: read it again, keeping your place, the open turn and the open
+     branches; if the newest turn was on screen, glide on to the new one */
+  const sRef = useRef(s);
+  sRef.current = s;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const tail = useRef(false);
+  const refreshing = useRef<"idle" | "busy" | "again">("idle");
+  const refresh = useCallback(async (key: string) => {
+    if (refreshing.current !== "idle") {
+      refreshing.current = "again";
+      return;
+    }
+    refreshing.current = "busy";
+    try {
+      const inputs = await readLocal(key);
+      const cur = sRef.current;
+      if (!cur || raw.current?.sample) return;
+      const next = parseSession(inputs, disk.current, cur.mainSession);
+      if (!next.turns.length) return;
+      next.refresh = true;
+      raw.current = { inputs, sample: false };
+      tail.current = next.turns.length > cur.turns.length && viewRef.current[1] >= cur.turns.length - 1;
+      setS(next);
+    } catch {
+      /* the file may be mid-write: the next change reads it again */
+    } finally {
+      const again = (refreshing.current as string) === "again";
+      refreshing.current = "idle";
+      if (again) refresh(key);
+    }
+  }, []);
+  useLayoutEffect(() => {
+    if (!tail.current || !s) return;
+    tail.current = false;
+    const last = s.turns[s.turns.length - 1];
+    requestAnimationFrame(() => api.current?.jump(last.id, true));
+  }, [s]);
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  useEffect(() => {
+    if (!hasBridge) return;
+    return watchLocal(live ?? "", {
+      change: () => live && refresh(live),
+      /* the hook says a session finished a turn: open it from the start screen, otherwise offer it */
+      open: (e) => {
+        if (e.key === liveRef.current) return;
+        if (!sRef.current) openLocal(e.key);
+        else setNotice({ key: e.key, title: e.title || "A session" });
+      },
+    });
+  }, [live, refresh, openLocal]);
+  /* a link from the hook, or a refresh, reopens the session in the address */
+  useEffect(() => {
+    const k = keyInUrl();
+    if (k && hasBridge) openLocal(k);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  /* the start screen lists this computer's sessions and keeps the list fresh */
+  useEffect(() => {
+    if (s || !hasBridge) return;
+    let on = true;
+    const get = () => listLocal().then((l) => on && setLocal(l));
+    get();
+    const t = setInterval(() => document.visibilityState === "visible" && get(), 5000);
+    return () => {
+      on = false;
+      clearInterval(t);
+    };
   }, [s]);
 
   /* drag and drop anywhere */
@@ -383,7 +474,7 @@ export function App() {
     return (
       <div className="app empty">
         {picker}
-        <Opener busy={busy} err={err} recent={recent} onPick={() => fileIn.current?.click()} onSample={() => load(sampleSession(), true)} onClear={() => { clearRecent(); setRecent([]); }} />
+        <Opener busy={busy} err={err} recent={recent} local={local} onLocal={openLocal} onPick={() => fileIn.current?.click()} onSample={() => load(sampleSession(), true)} onClear={() => { clearRecent(); setRecent([]); }} />
         {dragOver && <DropHint />}
       </div>
     );
@@ -395,13 +486,19 @@ export function App() {
       {picker}
       {imgPicker}
       <header className="hdr">
-        <button type="button" className="mk" onClick={() => { setS(null); setErr(null); }} aria-label="Back to start">
+        <button type="button" className="mk" onClick={() => { setS(null); setErr(null); setLive(null); setNotice(null); setKeyInUrl(null); }} aria-label="Back to start">
           <Icon k="mark" size={18} />
         </button>
         <div className="h-tt">
           <b>Dendro</b>
           <span className="sl">/</span>
           <span className="h-name" title={s.files.join("\n")}>{s.title}</span>
+          {live && (
+            <span className="live" title="Following this session: new turns appear as Claude writes them">
+              <i />
+              Live
+            </span>
+          )}
         </div>
         {!mobile && (
           <div className="h-stats">
@@ -445,6 +542,14 @@ export function App() {
         <div className="toast" role="alert">
           {err}
           <button type="button" className="ib" onClick={() => setErr(null)} aria-label="Dismiss"><Icon k="x" size={14} /></button>
+        </div>
+      )}
+
+      {notice && !err && (
+        <div className="toast note" role="status">
+          <span className="t-txt">Turn finished in <b>{notice.title}</b></span>
+          <button type="button" className="bg sm" onClick={() => openLocal(notice.key)}>Open</button>
+          <button type="button" className="ib" onClick={() => setNotice(null)} aria-label="Dismiss"><Icon k="x" size={14} /></button>
         </div>
       )}
 
@@ -514,7 +619,7 @@ function DropHint() {
   );
 }
 
-function Opener({ busy, err, recent, onPick, onSample, onClear }: { busy: boolean; err: string | null; recent: Recent[]; onPick: () => void; onSample: () => void; onClear: () => void }) {
+function Opener({ busy, err, recent, local, onLocal, onPick, onSample, onClear }: { busy: boolean; err: string | null; recent: Recent[]; local: LocalSession[] | null; onLocal: (key: string) => void; onPick: () => void; onSample: () => void; onClear: () => void }) {
   return (
     <div className="opener">
       <div className="o-head">
@@ -524,7 +629,9 @@ function Opener({ busy, err, recent, onPick, onSample, onClear }: { busy: boolea
           <p>Read a Claude Code session as a tree: one card per turn on a spine, subagents and rewinds as side branches, failures flagged.</p>
         </div>
       </div>
-      <div className="o-drop">
+      {local && <LocalList sessions={local} busy={busy} onOpen={onLocal} />}
+      {local && err && <p className="o-err" role="alert">{err}</p>}
+      <div className={cx("o-drop", local && "quiet")}>
         <div className="o-art" aria-hidden="true">
           <i /><i /><i className="b" /><i /><i className="r" /><i />
         </div>
@@ -536,11 +643,20 @@ function Opener({ busy, err, recent, onPick, onSample, onClear }: { busy: boolea
           <span className="desk-only">Or drop them anywhere on this page. </span>
           Sessions are in <code>~/.claude/projects/&lt;project&gt;/</code>. A session's subagents sit in <code>&lt;session&gt;/subagents/</code>: pick them together with the main file, or pick a .zip of the folder.
         </p>
+        {!local && (
+          <p className="o-hint desk-only">
+            Run Dendro on your computer with <code>npm start</code> and your sessions are listed here, and update live while Claude works.
+          </p>
+        )}
         <CopyCommand />
-        {err && <p className="o-err" role="alert">{err}</p>}
+        {!local && err && <p className="o-err" role="alert">{err}</p>}
       </div>
-      <p className="o-priv">Files are read in this browser and never leave it. Dendro remembers only the names of recent files.</p>
-      {recent.length > 0 && (
+      <p className="o-priv">
+        {local
+          ? "Sessions are read from this computer by Dendro's local server and never leave it."
+          : "Files are read in this browser and never leave it. Dendro remembers only the names of recent files."}
+      </p>
+      {!local && recent.length > 0 && (
         <div className="o-recent">
           <div className="o-rh">
             <span>Recent</span>
@@ -554,6 +670,54 @@ function Opener({ busy, err, recent, onPick, onSample, onClear }: { busy: boolea
             </button>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** The sessions on this computer, newest first, with a filter */
+function LocalList({ sessions, busy, onOpen }: { sessions: LocalSession[]; busy: boolean; onOpen: (key: string) => void }) {
+  const [q, setQ] = useState("");
+  const [all, setAll] = useState(false);
+  const now = Date.now();
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = words.length
+    ? sessions.filter((x) => {
+        const hay = `${x.title} ${x.prompt} ${projectName(x)} ${x.cwd} ${x.branch}`.toLowerCase();
+        return words.every((w) => hay.includes(w));
+      })
+    : sessions;
+  const shown = all || words.length ? hits : hits.slice(0, 10);
+  return (
+    <div className="o-local">
+      <div className="o-rh">
+        <span>Sessions on this computer</span>
+        {sessions.length > 0 && <span>{sessions.length}</span>}
+      </div>
+      {sessions.length > 6 && (
+        <input className="o-filter" type="search" placeholder="Filter by title, prompt, project or branch" value={q} onChange={(e) => setQ(e.target.value)} />
+      )}
+      {!sessions.length && <p className="o-hint">No sessions yet. Start Claude Code in a project and its sessions appear here.</p>}
+      {sessions.length > 0 && !hits.length && <p className="o-hint">Nothing matches “{q}”.</p>}
+      {shown.map((x) => {
+        const hot = now - Date.parse(x.mtime) < 2 * 60000;
+        return (
+          <button type="button" className="o-ls" key={x.key} disabled={busy} onClick={() => onOpen(x.key)} title={x.cwd || x.project}>
+            <span className="o-lt">
+              {hot && <i className="live-dot" aria-label="Active now" />}
+              <span>{x.title || x.prompt || x.id}</span>
+            </span>
+            <span className="o-lm">
+              <span>{projectName(x)}</span>
+              {x.branch && x.branch !== "HEAD" && <span className="o-lb">{x.branch}</span>}
+              {x.agents > 0 && <span>{x.agents} subagent{x.agents === 1 ? "" : "s"}</span>}
+              <span className="o-la">{ago(x.mtime, now)}</span>
+            </span>
+          </button>
+        );
+      })}
+      {!all && !words.length && hits.length > shown.length && (
+        <button type="button" className="lnk o-more" onClick={() => setAll(true)}>Show all {hits.length}</button>
       )}
     </div>
   );

@@ -2,9 +2,26 @@
 
 Dendro turns a Claude Code session file into a readable tree, so a long build can be reviewed afterwards: what Claude did, in what order, and where it went sideways.
 
-Everything happens in the browser. There is no server and no AI; files are parsed locally and never leave the page. The only things stored (in `localStorage`) are a short list of recently opened file names and dates, and where you dragged cards on the board for each session (by session id, the last 40).
+Everything happens on your computer. There is no AI and nothing is uploaded: files are parsed in the browser, and the optional local server only reads your sessions on localhost. The only things stored (in `localStorage`) are a short list of recently opened file names and dates, and where you dragged cards on the board for each session (by session id, the last 40).
 
-## Use it
+## Run it on your computer (no picking files)
+
+```bash
+npm install
+npm start
+```
+
+This builds Dendro and opens it at `http://localhost:4317`. The start screen lists every Claude Code session on this computer, newest first, with a filter. Click one to open it with its subagents. A green dot marks sessions Claude is working in right now.
+
+- **Live.** An open session follows the file: new turns appear as Claude writes them, and if the newest card was on screen the board glides on to the next one. The header shows **Live**.
+- **Links.** The address holds the session (`?s=<project>/<id>`), so a refresh or a bookmark reopens it.
+- **From the terminal.** `node bin/dendro.mjs open` opens your newest session, and `node bin/dendro.mjs open <file.jsonl>` opens a specific one. Both start the server in the background if it isn't running. `npm link` once gives you a global `dendro` command instead.
+- **Open from Claude Code.** `node bin/dendro.mjs hook` prints a `Stop` hook for `~/.claude/settings.json`. When Claude finishes a turn, the session opens in Dendro, once per session (close the tab and it stays closed). If Dendro is already open on another session, it offers to switch with a notice instead of jumping.
+- **Options.** `--port <n>` (or `DENDRO_PORT`), `--root <dir>` (default `~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`), `--no-open`.
+
+The server listens on `127.0.0.1` only, refuses requests addressed to any other host name, never writes anything, and serves only session transcripts and their subagent files. Cloud sessions aren't saved on your computer, so they still need to be exported and picked.
+
+## Or pick files
 
 1. Find a session: `~/.claude/projects/<project>/<session-id>.jsonl`. If the session used subagents, they are in `~/.claude/projects/<project>/<session-id>/subagents/agent-*.jsonl`.
 2. Open Dendro and choose the files (the Files app on a phone), or drop the files or the whole session folder onto the page on a desktop. Pick the main file and its subagent files together.
@@ -53,8 +70,9 @@ Not supported: claude.ai conversation exports.
 
 ```bash
 npm install
-npm run dev      # local dev server
+npm run dev      # local dev server, with the local bridge so your sessions are listed
 npm run build    # type check, then a single self-contained dist/index.html
+npm start        # build, then serve it with the local bridge at localhost:4317
 ```
 
 The build inlines all code and styles into one HTML file, so `dist/index.html` can be opened from disk, sent to a phone, or hosted anywhere static. The only network request is the Host Grotesk font from Google Fonts, with a system font fallback.
@@ -68,6 +86,9 @@ src/lib/parse.ts        .jsonl entries to turns, branches, flags and totals
 src/lib/diff.ts         line diffs for edits without a stored patch
 src/lib/sample.ts       the sample session, in the real file format
 src/lib/recent.ts       the recent-files list (names and dates only)
+src/lib/bridge.ts       talking to the local bridge: list, read and follow sessions on this computer
+server/bridge.mjs       the local bridge: a read-only API over ~/.claude/projects (used by bin/ and the dev server)
+bin/dendro.mjs          the dendro command: serve, open a session, print the Claude Code hook
 src/components/App.tsx  loading, selection, flags, keys, header
 src/components/Views.tsx  the phone spine and the desktop board (pan and zoom)
 src/components/Cards.tsx  turn cards, branch lanes, the session card

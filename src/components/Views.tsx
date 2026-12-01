@@ -383,6 +383,16 @@ export function DeskBoard(p: Props & { panelW: number }) {
     setPct(100);
   }, []);
   useLayoutEffect(() => {
+    /* the same session, read again as Claude writes to it: keep the camera and the cards where they are */
+    if (s.refresh) {
+      for (const [key, o] of moved.current) {
+        const el = movable(key);
+        if (el) place(el, o);
+      }
+      measure();
+      apply();
+      return;
+    }
     const w = world.current;
     w?.querySelectorAll<HTMLElement>(".rows.desk > .row, .rows.desk .lane[data-bid]").forEach((el) => (el.style.translate = ""));
     moved.current = loadLayout(s.mainSession);
