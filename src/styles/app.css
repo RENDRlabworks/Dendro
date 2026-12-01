@@ -147,21 +147,22 @@ code, pre { font-family: var(--code); }
 .board.panning { cursor: grabbing; }
 .board.panning .card { cursor: grabbing; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
-/* a vertical spine like the phone's, on a canvas: time in a gutter on the left, branches fanning out to the right */
-.rows.desk { position: relative; display: flex; flex-direction: column; gap: 14px; width: max-content; padding: 40px 240px 260px 96px; }
-.rows.desk::before { content: ""; position: absolute; left: 75.25px; top: 58px; bottom: 140px; width: 1.5px; background: var(--ac-line); }
-.rows.desk .row { display: flex; align-items: flex-start; gap: 28px; }
-.rows.desk .row > .card { width: 380px; flex: none; }
-.rows.desk .node { left: -24.5px; top: 13px; }
-.rows.desk .node.src { left: -25.5px; top: 18px; }
-.rows.desk .when { display: block; position: absolute; left: -96px; top: 9px; width: 58px; text-align: right; color: var(--t3); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.rows.desk .lanes { display: flex; gap: 20px; align-items: flex-start; }
-.rows.desk .lane { width: 320px; flex: none; margin: 0; padding: 0; }
-.rows.desk .lane::before { display: none; }
-.rows.desk .lane::after { left: -28px; width: 28px; top: 15px; }
-.rows.desk .lane + .lane::after { left: -20px; width: 20px; }
-.is-desk .rail.v { width: 26px; background: var(--bg); box-shadow: inset 1px 0 0 var(--ln); transition: right var(--fast) var(--ease); }
-.zoom { position: absolute; bottom: 16px; display: flex; gap: 1px; padding: 2px; border-radius: var(--r); background: var(--panel); box-shadow: inset 0 0 0 1px var(--ln2), var(--shadow); transition: right var(--fast) var(--ease); }
+/* a horizontal spine on a canvas: turns left to right, each with its time and node on the line above it and its
+   branches stacked below it; gap and compaction marks sit above the time */
+.rows.desk { position: relative; display: flex; align-items: flex-start; gap: 20px; width: max-content; padding: 96px 160px 140px 40px; }
+.rows.desk::before { content: ""; position: absolute; left: 40px; right: 160px; top: 69.25px; height: 1.5px; background: var(--ac-line); }
+.rows.desk .row { width: 300px; flex: none; }
+.rows.desk .node { left: 12px; top: -30.5px; }
+.rows.desk .node.src { left: 11px; top: -31.5px; }
+.rows.desk .row:not(.src)::before { content: ""; position: absolute; left: 16px; top: -21px; height: 21px; border-left: 1.5px solid var(--ac-line); }
+.rows.desk .when { display: block; position: absolute; left: 6px; top: -52px; color: var(--t3); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rows.desk .marks { top: -80px; left: 6px; }
+.is-desk .rail.h { height: 26px; padding: 0 0 0 12px; display: flex; align-items: stretch; transition: right var(--fast) var(--ease); }
+.is-desk .rail.h .rail-hit { margin-right: 12px; }
+.is-desk .rail.h .tick { top: 10px; }
+.is-desk .rail.h .tick.red, .is-desk .rail.h .tick.amber { top: 7px; }
+.is-desk .rail.h .rail-time { width: 30px; height: auto; margin: 0; border-radius: 0; box-shadow: inset 1px 0 0 var(--ln); }
+.zoom { position: absolute; bottom: 42px; display: flex; gap: 1px; padding: 2px; border-radius: var(--r); background: var(--panel); box-shadow: inset 0 0 0 1px var(--ln2), var(--shadow); transition: right var(--fast) var(--ease); }
 .zoom button { display: grid; place-items: center; min-width: 30px; height: 28px; border-radius: var(--r-sm); color: var(--t2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .zoom button:hover { background: var(--hover); color: var(--t1); }
 .zoom .zpct { min-width: 46px; }
@@ -421,21 +422,14 @@ code, pre { font-family: var(--code); }
 .ctx i { display: block; height: 100%; background: var(--ac-line); border-radius: 2px; }
 .ctx.hi i { background: var(--am); }
 .ctx + .c-dur { margin-left: 8px; }
-.row.has-mark { padding-top: 26px; }
+.rows.phone .row.has-mark { padding-top: 26px; }
 .marks { position: absolute; top: 2px; left: 0; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
 .gap { font-size: 11.5px; color: var(--t3); font-variant-numeric: tabular-nums; }
 .cmark { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 9px; background: var(--ac-soft); color: var(--ac); font-size: 11.5px; font-weight: 500; }
 .rows.phone .row.has-mark .node { top: 39px; }
-.rows.desk .row.has-mark .node { top: 39px; }
-.rows.desk .row.has-mark .when { top: 35px; }
-.rows.desk .row.has-mark .lanes { margin-top: 0; }
 .leftover { font-size: 12px; line-height: 1.45; color: var(--am); padding: 0 2px; }
 .lane-turn { display: flex; flex-direction: column; gap: 6px; }
 .lanes.nested { display: block; }
-.rows.desk .lanes.nested { display: block; }
-.rows.desk .lanes.nested .lane { width: auto; margin: 6px 0 0 12px; padding-left: 12px; }
-.rows.desk .lanes.nested .lane::before { display: block; }
-.rows.desk .lanes.nested .lane::after, .rows.desk .lanes.nested .lane + .lane::after { left: 0; width: 9px; top: 15px; }
 .fchip.btn { cursor: pointer; border: 0; }
 .fchip.btn:hover { box-shadow: inset 0 0 0 1px var(--ln2); color: var(--t1); }
 .lnk.sm { font-size: 11.5px; }
@@ -512,7 +506,6 @@ code, pre { font-family: var(--code); }
 .rail-time { flex: none; display: grid; place-items: center; height: 22px; margin-top: 4px; color: var(--t3); border-radius: var(--r-sm); }
 .rail-time:hover { color: var(--t1); }
 .rail-time.on { color: var(--ac); }
-.is-desk .rail.v { width: 30px; }
 
 /* ---------- opener: phone hand-off ---------- */
 .o-cmd { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--ln); }

@@ -435,7 +435,7 @@ export function App() {
         ) : (
           <DeskBoard s={s} selId={selId} expanded={expanded} onToggle={toggle} onPick={pick} onView={setView} onJumpFlag={(t) => nextFlag(1, t)} onFiles={openFiles} api={api} panelW={panelW} />
         )}
-        <Rail turns={s.turns} view={view} onJump={railJump} right={panelW} byTime={byTime} onTime={toggleTime} />
+        <Rail turns={s.turns} view={view} vertical={mobile} onJump={railJump} right={panelW} byTime={byTime} onTime={toggleTime} />
         {panelOpen && mobile && <div className={cx("scrim", closing && "closing")} onClick={close} />}
         {open && sel && !gallery && !files && (
           <Detail s={s} t={sel} mobile={mobile} closing={closing} onClose={close} onStep={step} onBranch={showBranch} onGo={go} focus={flagFocus} />
