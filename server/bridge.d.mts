@@ -2,8 +2,11 @@
 export const VERSION: number;
 export function defaultRoot(): string;
 export function keyOf(transcriptPath: string): string;
-export function createBridge(o?: { root?: string }): {
-  root: string;
+export function findRoots(): Promise<string[]>;
+export function rootLabel(root: string): string;
+export function createBridge(o?: { roots?: string[] }): {
+  getRoots(): Promise<string[]>;
+  list(): Promise<{ roots: string[]; total: number; skipped: number; sessions: unknown[] }>;
   handle(req: unknown, res: unknown, next?: () => void): Promise<void>;
   close(): void;
 };

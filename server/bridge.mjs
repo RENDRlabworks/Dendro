@@ -3,7 +3,7 @@
  *  development, by the Vite dev server. It never writes anything, and serves only session transcripts and their
  *  subagent files. */
 import { createReadStream } from "node:fs";
-import { open, readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, isAbsolute } from "node:path";
 
@@ -12,6 +12,59 @@ export const VERSION = 1;
 export function defaultRoot() {
   const base = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
   return join(base, "projects");
+}
+
+/** Other places Claude keeps session transcripts. Claude Code's own folder is always read; the Claude desktop app and
+ *  other config folders (a CLAUDE_CONFIG_DIR set elsewhere, ~/.claude-work and the like) may hold more, in a
+ *  "projects" folder laid out the same way. Where the desktop app keeps them isn't documented, so this looks. */
+const SKIP_DIRS = /^(node_modules|\.git|Cache|Code Cache|GPUCache|DawnCache|DawnGraphiteCache|DawnWebGPUCache|ShaderCache|GrShaderCache|IndexedDB|Local Storage|Session Storage|blob_storage|Crashpad|Service Worker|WebStorage|logs|vm_bundles|Partitions|shared_proto_db|VideoDecodeStats|Dictionaries)$/i;
+async function hasSessions(dir) {
+  for (const p of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    if (!p.isDirectory()) continue;
+    const names = await readdir(join(dir, p.name)).catch(() => []);
+    if (names.some((n) => n.endsWith(".jsonl"))) return true;
+  }
+  return false;
+}
+export async function findRoots() {
+  const home = homedir();
+  const found = [defaultRoot()];
+  /* config folders in your home folder: ~/.claude, ~/.claude-work, ... */
+  for (const d of await readdir(home, { withFileTypes: true }).catch(() => []))
+    if (d.isDirectory() && /^\.claude/i.test(d.name)) found.push(join(home, d.name, "projects"));
+  /* the desktop app's own folder: walk it (not too deep, skipping caches) for "projects" folders of sessions */
+  const app =
+    process.platform === "darwin" ? [join(home, "Library", "Application Support", "Claude")]
+    : process.platform === "win32" ? [join(process.env.APPDATA || join(home, "AppData", "Roaming"), "Claude")]
+    : [join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "Claude")];
+  let budget = 4000;
+  const walk = async (dir, depth) => {
+    if (depth > 7 || --budget < 0) return;
+    for (const d of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      if (!d.isDirectory() || SKIP_DIRS.test(d.name)) continue;
+      const sub = join(dir, d.name);
+      if (d.name === "projects" && (await hasSessions(sub))) found.push(sub);
+      else await walk(sub, depth + 1);
+    }
+  };
+  for (const a of app) await walk(a, 0);
+  /* the same folder reached two ways counts once; folders without sessions are dropped (Claude Code's own stays) */
+  const out = [], seen = new Set();
+  for (const r of found) {
+    const real = await realpath(r).catch(() => null);
+    if (!real || seen.has(real)) continue;
+    seen.add(real);
+    if (r === found[0] || (await hasSessions(real))) out.push(real);
+  }
+  return out.length ? out : [resolve(found[0])];
+}
+
+/** A label for where a folder of sessions lives */
+export function rootLabel(root) {
+  const home = homedir();
+  if (/Application Support[\\/]Claude|AppData[\\/]Roaming[\\/]Claude|\.config[\\/]Claude/i.test(root)) return "Desktop app";
+  const r = root.startsWith(home) ? "~" + root.slice(home.length) : root;
+  return r.replace(/[\\/]projects$/, "");
 }
 
 /** A session is addressed as "<project folder>/<session id>" */
@@ -114,33 +167,50 @@ async function subagentFiles(dir) {
   return names.filter((n) => /^agent-[\w-]+\.(jsonl|meta\.json)$/i.test(n)).map((n) => join(sub, n));
 }
 
-export function createBridge({ root = defaultRoot() } = {}) {
-  root = resolve(root);
+/** roots: more folders of sessions to read, on top of the ones Dendro finds itself (findRoots, looked for again every
+ *  minute) */
+export function createBridge({ roots = [] } = {}) {
+  const extra = roots.map((r) => resolve(r));
+  let found = { at: 0, roots: [defaultRoot()] };
+  async function getRoots() {
+    if (Date.now() - found.at > 60000) found = { at: Date.now(), roots: await findRoots() };
+    return [...new Set([...found.roots, ...extra])];
+  }
 
-  /** The session files for a key, or null if the key doesn't name a session under the root */
+  /** The session files for a key, or null if the key doesn't name a session in any of the folders */
   async function sessionPaths(key) {
     const [project, id, ...rest] = String(key ?? "").split("/");
     if (rest.length || !PART.test(project ?? "") || !PART.test(id ?? "")) return null;
-    const main = join(root, project, `${id}.jsonl`);
-    const rel = relative(root, main);
-    if (rel.startsWith("..") || isAbsolute(rel)) return null;
-    const st = await stat(main).catch(() => null);
-    if (!st?.isFile()) return null;
-    return { main, subs: await subagentFiles(join(root, project, id)) };
+    for (const root of await getRoots()) {
+      const main = join(root, project, `${id}.jsonl`);
+      const rel = relative(root, main);
+      if (rel.startsWith("..") || isAbsolute(rel)) continue;
+      const st = await stat(main).catch(() => null);
+      if (st?.isFile()) return { main, subs: await subagentFiles(join(root, project, id)) };
+    }
+    return null;
   }
 
   async function list() {
-    const projects = await readdir(root, { withFileTypes: true }).catch(() => []);
+    const roots = await getRoots();
     const all = [];
-    for (const p of projects) {
-      if (!p.isDirectory() || !PART.test(p.name)) continue;
-      const dir = join(root, p.name);
-      const names = await readdir(dir).catch(() => []);
-      for (const n of names) {
-        if (!/^[\w.-]+\.jsonl$/i.test(n)) continue;
-        const file = join(dir, n);
-        const st = await stat(file).catch(() => null);
-        if (st?.isFile() && st.size > 0) all.push({ project: p.name, id: n.replace(/\.jsonl$/i, ""), file, st });
+    const seen = new Set();
+    for (const root of roots) {
+      for (const p of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+        if (!p.isDirectory() || !PART.test(p.name)) continue;
+        const dir = join(root, p.name);
+        for (const n of await readdir(dir).catch(() => [])) {
+          if (!/^[\w.-]+\.jsonl$/i.test(n)) continue;
+          const id = n.replace(/\.jsonl$/i, "");
+          /* a session in two folders (copied, or a project dir shared by name) is listed once */
+          if (seen.has(`${p.name}/${id}`)) continue;
+          const file = join(dir, n);
+          const st = await stat(file).catch(() => null);
+          if (st?.isFile() && st.size > 0) {
+            seen.add(`${p.name}/${id}`);
+            all.push({ root, project: p.name, id, file, st });
+          }
+        }
       }
     }
     all.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
@@ -153,7 +223,7 @@ export function createBridge({ root = defaultRoot() } = {}) {
         skipped++;
         continue;
       }
-      const agents = (await subagentFiles(join(root, s.project, s.id))).filter((x) => x.endsWith(".jsonl")).length;
+      const agents = (await subagentFiles(join(s.root, s.project, s.id))).filter((x) => x.endsWith(".jsonl")).length;
       out.push({
         key: `${s.project}/${s.id}`,
         project: s.project,
@@ -165,9 +235,10 @@ export function createBridge({ root = defaultRoot() } = {}) {
         mtime: new Date(s.st.mtimeMs).toISOString(),
         size: s.st.size,
         agents,
+        source: rootLabel(s.root),
       });
     }
-    return { root, total: all.length, skipped, sessions: out };
+    return { roots: roots.map(rootLabel), total: all.length, skipped, sessions: out };
   }
 
   async function files(key) {
@@ -233,7 +304,7 @@ export function createBridge({ root = defaultRoot() } = {}) {
     const host = String(req.headers.host ?? "").replace(/:\d+$/, "");
     if (!["localhost", "127.0.0.1", "[::1]"].includes(host)) return json(res, 403, { error: "Dendro's bridge only answers on localhost" });
     try {
-      if (url.pathname === "/api/ping") return json(res, 200, { dendro: VERSION, root, tabs: clients.size });
+      if (url.pathname === "/api/ping") return json(res, 200, { dendro: VERSION, roots: await getRoots(), tabs: clients.size });
       if (url.pathname === "/api/sessions") return json(res, 200, await list());
       if (url.pathname === "/api/session") {
         const body = await files(url.searchParams.get("key"));
@@ -267,7 +338,7 @@ export function createBridge({ root = defaultRoot() } = {}) {
     }
   }
 
-  return { root, handle, close: () => (clearInterval(timer), clearInterval(beat)) };
+  return { getRoots, list, handle, close: () => (clearInterval(timer), clearInterval(beat)) };
 }
 
 /** Serves a static file (the built app) */

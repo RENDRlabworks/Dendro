@@ -14,6 +14,8 @@ export type LocalSession = {
   mtime: string;
   size: number;
   agents: number;
+  /** Which folder it was found in: "~/.claude" for Claude Code's own, "Desktop app", or another path */
+  source: string;
 };
 
 export const hasBridge = /^https?:$/.test(location.protocol) && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);

@@ -688,6 +688,8 @@ function LocalList({ sessions, busy, onOpen }: { sessions: LocalSession[]; busy:
       })
     : sessions;
   const shown = all || words.length ? hits : hits.slice(0, 10);
+  /* where each session came from matters only when they come from more than one place */
+  const sources = new Set(sessions.map((x) => x.source)).size > 1;
   return (
     <div className="o-local">
       <div className="o-rh">
@@ -711,6 +713,7 @@ function LocalList({ sessions, busy, onOpen }: { sessions: LocalSession[]; busy:
               <span>{projectName(x)}</span>
               {x.branch && x.branch !== "HEAD" && <span className="o-lb">{x.branch}</span>}
               {x.agents > 0 && <span>{x.agents} subagent{x.agents === 1 ? "" : "s"}</span>}
+              {sources && <span>{x.source}</span>}
               <span className="o-la">{ago(x.mtime, now)}</span>
             </span>
           </button>
@@ -719,6 +722,9 @@ function LocalList({ sessions, busy, onOpen }: { sessions: LocalSession[]; busy:
       {!all && !words.length && hits.length > shown.length && (
         <button type="button" className="lnk o-more" onClick={() => setAll(true)}>Show all {hits.length}</button>
       )}
+      <p className="o-hint o-cloud">
+        Cloud sessions aren't saved on this computer. To read one here, run <code>claude --teleport</code> in a checkout of its repo and pick it. Missing something else? Run <code>npm run doctor</code> in the Dendro folder.
+      </p>
     </div>
   );
 }

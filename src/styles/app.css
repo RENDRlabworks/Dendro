@@ -384,9 +384,11 @@ code, pre { font-family: var(--code); }
 .o-lt span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .o-lm { display: flex; align-items: baseline; gap: 10px; min-width: 0; color: var(--t3); font-size: 12px; white-space: nowrap; }
 .o-lm > span { overflow: hidden; text-overflow: ellipsis; }
+.o-lm > span:first-child { flex: none; max-width: 45%; }
 .o-lb { font-family: var(--code); font-size: 11px; min-width: 0; }
 .o-la { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
 .o-more { align-self: flex-start; margin: 10px 10px 0; font-size: 13px; }
+.o-cloud { margin: 12px 10px 0; }
 .o-drop.quiet { margin-top: 28px; }
 .o-drop.quiet .o-art { display: none; }
 .o-recent { margin-top: 28px; }

@@ -17,9 +17,11 @@ This builds Dendro and opens it at `http://localhost:4317`. The start screen lis
 - **Links.** The address holds the session (`?s=<project>/<id>`), so a refresh or a bookmark reopens it.
 - **From the terminal.** `node bin/dendro.mjs open` opens your newest session, and `node bin/dendro.mjs open <file.jsonl>` opens a specific one. Both start the server in the background if it isn't running. `npm link` once gives you a global `dendro` command instead.
 - **Open from Claude Code.** `node bin/dendro.mjs hook` prints a `Stop` hook for `~/.claude/settings.json`. When Claude finishes a turn, the session opens in Dendro, once per session (close the tab and it stays closed). If Dendro is already open on another session, it offers to switch with a notice instead of jumping.
-- **Options.** `--port <n>` (or `DENDRO_PORT`), `--root <dir>` (default `~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`), `--no-open`.
+- **Where it looks.** Claude Code's own folder (`~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`), any other `~/.claude*` config folder, and the Claude desktop app's folder (`~/Library/Application Support/Claude` on a Mac), searched for `projects` folders of sessions. When sessions come from more than one place, each row says which.
+- **Missing sessions.** `npm run doctor` lists the folders found, how many sessions each holds and how far back they go. Two things it can't fix: Claude Code deletes sessions older than 30 days unless you raise `cleanupPeriodDays` in `~/.claude/settings.json`, and cloud sessions (claude.ai/code, or cloud sessions in the desktop app) are never saved on your computer. To read a cloud session, run `claude --teleport` in a checkout of its repo and pick it.
+- **Options.** `--port <n>` (or `DENDRO_PORT`), `--root <dir>` (another folder of sessions to read; repeat for several), `--no-open`.
 
-The server listens on `127.0.0.1` only, refuses requests addressed to any other host name, never writes anything, and serves only session transcripts and their subagent files. Cloud sessions aren't saved on your computer, so they still need to be exported and picked.
+The server listens on `127.0.0.1` only, refuses requests addressed to any other host name, never writes anything, and serves only session transcripts and their subagent files.
 
 ## Or pick files
 

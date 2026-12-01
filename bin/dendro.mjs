@@ -5,14 +5,16 @@
  *    dendro open [file]     open a session (the newest one if no file is given)
  *    dendro open --hook     for a Claude Code hook: reads the hook's JSON on stdin
  *    dendro hook            print the hook to add to ~/.claude/settings.json
+ *    dendro doctor          show where sessions were found, and why some might be missing
  *
- *  Options: --port <n> (or DENDRO_PORT), --root <dir> (default ~/.claude/projects), --no-open */
+ *  Options: --port <n> (or DENDRO_PORT), --root <dir> (another folder of sessions to read; repeat for several), --no-open */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createBridge, defaultRoot, keyOf, sendFile } from "../server/bridge.mjs";
+import { createBridge, keyOf, rootLabel, sendFile } from "../server/bridge.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = join(here, "..", "dist", "index.html");
@@ -23,7 +25,8 @@ const opt = (name) => {
   return i >= 0 ? argv[i + 1] : undefined;
 };
 const PORT = Number(opt("port") ?? process.env.DENDRO_PORT ?? 4317);
-const ROOT = resolve(opt("root") ?? defaultRoot());
+/** --root, as many times as given: folders to read on top of the ones Dendro finds itself */
+const ROOTS = argv.flatMap((a, i) => (argv[i - 1] === "--root" ? [resolve(a)] : []));
 const BASE = `http://localhost:${PORT}`;
 const cmd = argv.find((a, i) => !a.startsWith("--") && !["--port", "--root"].includes(argv[i - 1])) ?? "serve";
 const rest = argv.filter((a, i) => a !== cmd && !a.startsWith("--") && !["--port", "--root"].includes(argv[i - 1]));
@@ -52,7 +55,7 @@ function serve({ quiet = false } = {}) {
     console.error(`Dendro isn't built yet. Run "npm run build" in ${resolve(here, "..")} first.`);
     process.exit(1);
   }
-  const bridge = createBridge({ root: ROOT });
+  const bridge = createBridge({ roots: ROOTS });
   const server = createServer((req, res) =>
     bridge.handle(req, res, () => {
       const path = new URL(req.url ?? "/", BASE).pathname;
@@ -68,10 +71,10 @@ function serve({ quiet = false } = {}) {
     process.exit(1);
   });
   /* localhost only: the sessions never leave this computer */
-  server.listen(PORT, "127.0.0.1", () => {
+  server.listen(PORT, "127.0.0.1", async () => {
     if (quiet) return;
     console.log(`Dendro is running at ${BASE}`);
-    console.log(`Reading sessions from ${ROOT}`);
+    for (const r of await bridge.getRoots()) console.log(`Reading sessions from ${r}`);
     console.log("Press Ctrl+C to stop.");
     if (!flag("no-open")) openBrowser(BASE);
   });
@@ -82,7 +85,7 @@ async function ensureServer() {
   const up = await ping();
   if (up === true) return true;
   if (up === "other") throw new Error(`Something else is using port ${PORT}. Set DENDRO_PORT to another port.`);
-  const args = [fileURLToPath(import.meta.url), "serve", "--quiet", "--no-open", "--port", String(PORT), "--root", ROOT];
+  const args = [fileURLToPath(import.meta.url), "serve", "--quiet", "--no-open", "--port", String(PORT), ...ROOTS.flatMap((r) => ["--root", r])];
   spawn(process.execPath, args, { stdio: "ignore", detached: true }).unref();
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 100));
@@ -111,7 +114,7 @@ async function openSession() {
   await ensureServer();
   if (!key) {
     const { sessions } = await (await fetch(`${BASE}/api/sessions`)).json();
-    if (!sessions.length) throw new Error(`No sessions found in ${ROOT}.`);
+    if (!sessions.length) throw new Error("No sessions found on this computer. Try: dendro doctor");
     key = sessions[0].key;
   }
   const r = await fetch(`${BASE}/api/open`, { method: "POST", body: JSON.stringify({ key, hook }) });
@@ -130,8 +133,39 @@ function printHook() {
   console.log(`A Dendro tab that's already open follows the session live, or offers to switch to it.`);
 }
 
+/** Where sessions were found, how many, how far back they go, and what can make them go missing */
+async function doctor() {
+  const bridge = createBridge({ roots: ROOTS });
+  const roots = await bridge.getRoots();
+  const { sessions, skipped } = await bridge.list();
+  bridge.close();
+  const day = (iso) => new Date(iso).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+  console.log("Folders of sessions:");
+  for (const r of roots) {
+    const mine = sessions.filter((x) => x.source === rootLabel(r));
+    const range = mine.length ? `, ${day(mine[mine.length - 1].mtime)} to ${day(mine[0].mtime)}` : "";
+    console.log(`  ${r}\n    ${mine.length} session${mine.length === 1 ? "" : "s"}${range}`);
+  }
+  if (skipped) console.log(`  (${skipped} files with no messages, left by resumes, are not listed)`);
+  const cfg = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  let days = 30;
+  try {
+    const v = JSON.parse(readFileSync(join(cfg, "settings.json"), "utf8")).cleanupPeriodDays;
+    if (typeof v === "number") days = v;
+  } catch {
+    /* no settings file: Claude Code's default applies */
+  }
+  console.log(`\nClaude Code deletes sessions older than ${days} days (cleanupPeriodDays in ${join(cfg, "settings.json")}).`);
+  if (days <= 30) console.log(`  To keep them longer, add "cleanupPeriodDays": 365 to that file. Sessions already deleted can't be brought back.`);
+  console.log(`\nCloud sessions (claude.ai/code, or cloud sessions in the desktop app) aren't saved on this computer.`);
+  console.log(`  To read one here, run "claude --teleport" in a checkout of its repo and pick it; it then shows in Dendro.`);
+  console.log(`\nIf a session you can see in Claude is still missing, its transcript is somewhere Dendro doesn't look.`);
+  console.log(`  Find it with: find ~ -name "<session-id>.jsonl" 2>/dev/null, then add --root <its projects folder> when you start Dendro.`);
+}
+
 try {
-  if (cmd === "serve") {
+  if (cmd === "doctor") await doctor();
+  else if (cmd === "serve") {
     if (flag("quiet")) serve({ quiet: true });
     else {
       const up = await ping();
@@ -143,7 +177,7 @@ try {
   } else if (cmd === "open") await openSession();
   else if (cmd === "hook") printHook();
   else {
-    console.log("Usage: dendro [open [file|--hook] | hook] [--port n] [--root dir] [--no-open]");
+    console.log("Usage: dendro [open [file|--hook] | hook | doctor] [--port n] [--root dir] [--no-open]");
     process.exit(1);
   }
 } catch (e) {
