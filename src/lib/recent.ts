@@ -1,4 +1,5 @@
-/** The only thing Dendro keeps: names and dates of recently opened files (never their contents) */
+/** Names and dates of recently opened files (never their contents). The only other thing Dendro keeps is where you
+ *  dragged cards, per session (see Views.tsx). */
 export type Recent = { names: string[]; date: string; turns: number };
 const KEY = "dendro.recent";
 
