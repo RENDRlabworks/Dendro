@@ -8,9 +8,9 @@ Everything happens in the browser. There is no server and no AI; files are parse
 
 1. Find a session: `~/.claude/projects/<project>/<session-id>.jsonl`. If the session used subagents, they are in `~/.claude/projects/<project>/<session-id>/subagents/agent-*.jsonl`.
 2. Open Dendro and choose the files (the Files app on a phone), or drop the files or the whole session folder onto the page on a desktop. Pick the main file and its subagent files together.
-3. Read the spine. Each card is one of your turns: the first line of your message, the opening of Claude's last reply (what it says it did), counts of edits, commands and reads, files touched, duration, flags and image thumbnails.
+3. Read the spine. Each card is one of your turns, kept short: a tile for what it mostly did (edits, commands, reads or a subagent), the first line of your message, the opening of Claude's last reply, any images, a bar for how full the context got and its status (Done, Check or Failed). The session card at the start shows what was opened, its images, its size and its flags.
 4. Press **Next flag** (or `F`, `Shift+F` to go back) to step through every flagged card, including those inside branches.
-5. Tap a card for the full turn: your message and images, Claude's replies, and each tool call as a row that opens to its input and output. Edits show as red and green diffs.
+5. Tap a card for the full turn (on a desktop it grows into a modal, with the turn on the left and its facts on the right): your message and images, Claude's replies, and each tool call as a row that opens to its input and output. Edits show as red and green diffs.
 6. Search (`/`) across your messages, Claude's replies, file names and commands, or open **Files** to see every file Claude changed with the turns that changed it (files changed in 5 or more turns are marked).
 7. In a turn, runs of reads fold into one row, failures Claude never fixed open by themselves, filter chips show only edits, commands, reads or failures, and clicking a flag scrolls to its call. Arriving from **Next flag** with the panel open goes straight to the flagged call.
 8. Tap any thumbnail, or the image button in the header (`I`), to see the session's images. The viewer steps through every image in the session in order (arrows or swipe) and links back to the turn that made each one.
@@ -19,7 +19,7 @@ Everything happens in the browser. There is no server and no AI; files are parse
 |---|---|---|
 | Spine | Vertical scroll, branch lanes indented under their card | A horizontal spine on a canvas, left to right, times above each node, branches stacked below their turn |
 | Navigation | Scroll; the rail on the right edge | Drag or scroll to pan in any direction (a mouse wheel pans along the spine, `Shift` + wheel up and down), pinch or `Ctrl` + wheel to zoom; the rail along the bottom |
-| Detail | Bottom sheet | Side panel |
+| Detail | Bottom sheet | The card opens into a modal; images and files open in a side panel |
 
 Dendro is built desktop-first; the phone layout is for a quick look.
 

@@ -559,3 +559,4 @@ code, pre { font-family: var(--code); }
 .scrim.dim { animation: fade-in 340ms var(--ease); }
 .scrim.dim.closing { animation: fade-out 400ms var(--ease) forwards; }
 @media (prefers-reduced-motion: reduce) { .scrim.dim, .scrim.dim.closing { animation-duration: 120ms; } }
+.detail.sheet .dt-status { display: none; }
