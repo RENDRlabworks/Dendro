@@ -141,11 +141,14 @@ async function doctor() {
   bridge.close();
   const day = (iso) => new Date(iso).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
   console.log("Folders of sessions:");
-  for (const r of roots) {
-    const mine = sessions.filter((x) => x.source === rootLabel(r));
+  const line = (name, mine) => {
     const range = mine.length ? `, ${day(mine[mine.length - 1].mtime)} to ${day(mine[0].mtime)}` : "";
-    console.log(`  ${r}\n    ${mine.length} session${mine.length === 1 ? "" : "s"}${range}`);
-  }
+    console.log(`  ${name}\n    ${mine.length} session${mine.length === 1 ? "" : "s"}${range}`);
+  };
+  /* Cowork keeps one folder per task: count them together */
+  const cowork = roots.filter((r) => rootLabel(r) === "Cowork");
+  for (const r of roots) if (!cowork.includes(r)) line(r, sessions.filter((x) => x.root === r));
+  if (cowork.length) line(`Cowork (${cowork.length} task folder${cowork.length === 1 ? "" : "s"} in the desktop app)`, sessions.filter((x) => cowork.includes(x.root)));
   if (skipped) console.log(`  (${skipped} files with no messages, left by resumes, are not listed)`);
   const cfg = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
   let days = 30;

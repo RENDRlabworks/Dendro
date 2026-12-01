@@ -37,10 +37,18 @@ export async function findRoots() {
     process.platform === "darwin" ? [join(home, "Library", "Application Support", "Claude")]
     : process.platform === "win32" ? [join(process.env.APPDATA || join(home, "AppData", "Roaming"), "Claude")]
     : [join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "Claude")];
-  let budget = 4000;
+  let budget = 8000;
   const walk = async (dir, depth) => {
     if (depth > 7 || --budget < 0) return;
-    for (const d of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const kids = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    /* a folder with its own .claude is one agent's home (a Cowork session): its sessions are in .claude/projects, and
+       the rest is that session's working files, which can be large, so don't search them */
+    if (kids.some((d) => d.isDirectory() && d.name === ".claude")) {
+      const p = join(dir, ".claude", "projects");
+      if (await hasSessions(p)) found.push(p);
+      return;
+    }
+    for (const d of kids) {
       if (!d.isDirectory() || SKIP_DIRS.test(d.name)) continue;
       const sub = join(dir, d.name);
       if (d.name === "projects" && (await hasSessions(sub))) found.push(sub);
@@ -62,6 +70,7 @@ export async function findRoots() {
 /** A label for where a folder of sessions lives */
 export function rootLabel(root) {
   const home = homedir();
+  if (/local-agent-mode-sessions/i.test(root)) return "Cowork";
   if (/Application Support[\\/]Claude|AppData[\\/]Roaming[\\/]Claude|\.config[\\/]Claude/i.test(root)) return "Desktop app";
   const r = root.startsWith(home) ? "~" + root.slice(home.length) : root;
   return r.replace(/[\\/]projects$/, "");
@@ -236,6 +245,7 @@ export function createBridge({ roots = [] } = {}) {
         size: s.st.size,
         agents,
         source: rootLabel(s.root),
+        root: s.root,
       });
     }
     return { roots: roots.map(rootLabel), total: all.length, skipped, sessions: out };
