@@ -145,16 +145,13 @@ code, pre { font-family: var(--code); }
 .board.panning { cursor: grabbing; }
 .board.panning .card { cursor: grabbing; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
-/* a horizontal spine on a canvas: turns left to right, each with its time and node on the line above it and its
-   branches stacked below it; gap and compaction marks sit above the time */
-.rows.desk { position: relative; display: flex; align-items: flex-start; gap: 20px; width: max-content; padding: 96px 160px 140px 40px; }
-.rows.desk::before { content: ""; position: absolute; left: 40px; right: 160px; top: 69.25px; height: 1.5px; background: var(--ac-line); }
+/* a horizontal spine on a canvas: it runs through the middle of every card (drawn in .wires), with each turn's time
+   just above its card, any gap or compaction mark above that, and its branches stacked below it */
+.rows.desk { position: relative; display: flex; align-items: flex-start; gap: 56px; width: max-content; padding: 76px 160px 140px 48px; }
 .rows.desk .row { width: 280px; flex: none; }
-.rows.desk .node { left: 12px; top: -30.5px; }
-.rows.desk .node.src { left: 11px; top: -31.5px; }
-.rows.desk .row:not(.src)::before { content: ""; position: absolute; left: 16px; top: -21px; height: 21px; border-left: 1.5px solid var(--ac-line); }
-.rows.desk .when { display: block; position: absolute; left: 6px; top: -52px; color: var(--t3); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.rows.desk .marks { top: -80px; left: 6px; }
+.rows.desk .node { display: none; }
+.rows.desk .when { display: block; position: absolute; left: 2px; top: -21px; color: var(--t3); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rows.desk .marks { top: -46px; left: 2px; }
 .is-desk .rail.h { height: 26px; padding: 0 0 0 12px; display: flex; align-items: stretch; transition: right var(--fast) var(--ease); }
 .is-desk .rail.h .rail-hit { margin-right: 12px; }
 .is-desk .rail.h .tick { top: 10px; }
@@ -563,6 +560,11 @@ code, pre { font-family: var(--code); }
 
 /* ---------- desktop connectors: curves from a turn into its branches, with dots drifting along them ---------- */
 .wires { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.wire.spine path { stroke: var(--ac-line); stroke-width: 1.5; }
+.port { fill: var(--bg); stroke: var(--ac); stroke-width: 1.5; transition: r var(--fast) var(--ease); }
+.port.red { fill: var(--red); stroke: var(--red); filter: drop-shadow(0 0 4px var(--red-line)); }
+.port.amber { fill: var(--am); stroke: var(--am); filter: drop-shadow(0 0 4px var(--am-line)); }
+.port.src { fill: var(--ac); stroke: none; }
 .wire path { fill: none; stroke: var(--wire); stroke-width: 1.25; stroke-linecap: round; }
 .wire.rewind path { stroke-dasharray: 3 4; }
 .wire.fork path { stroke: var(--ac-line); }

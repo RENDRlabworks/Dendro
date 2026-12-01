@@ -123,61 +123,95 @@ export function PhoneSpine(p: Props) {
 
 const K_MIN = 0.25, K_MAX = 1.6;
 
-/** A curved connector from a card down into one of its branch lanes */
+/** A curved connector: the spine from one card to the next, or a branch from a card into one of its lanes */
 type Wire = { d: string; kind: string; len: number };
-type Wires = { w: number; h: number; list: Wire[] };
+/** Where the spine enters a card, drawn as its node: flag colour, selection, or the session's square */
+type Port = { x: number; y: number; cls: string };
+type Wires = { w: number; h: number; spine: Wire[]; list: Wire[]; ports: Port[] };
+const NO_WIRES: Wires = { w: 0, h: 0, spine: [], list: [], ports: [] };
+const f1 = (n: number) => n.toFixed(1);
 
-/** Curves from each card that has branches to each of its lanes: out of the card's left side at its header, bowing
- *  into the gap beside it and back into the lane's left edge, so a card with several branches fans out like a node.
- *  Measured in world units, so zoom doesn't matter. */
+/** The board's connectors, measured from the cards in world units (so zoom doesn't matter). The spine runs through
+ *  the middle of every card: out of one card's right side and into the next one's left, curving where their middles
+ *  differ. Each branch forks from the point where the spine enters its card, bowing into the gap and back into the
+ *  lane, so a card with several branches fans out like a node. */
 function wiresIn(w: HTMLElement, k: number): Wires {
   const wr = w.getBoundingClientRect();
-  const list: Wire[] = [];
-  for (const lanes of w.querySelectorAll<HTMLElement>(".lanes")) {
-    const card = lanes.previousElementSibling as HTMLElement | null;
+  const box = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    return { l: (r.left - wr.left) / k, r: (r.right - wr.left) / k, t: (r.top - wr.top) / k, b: (r.bottom - wr.top) / k };
+  };
+  const spine: Wire[] = [], list: Wire[] = [], ports: Port[] = [];
+  const rows = [...w.querySelectorAll<HTMLElement>(".rows.desk > .row")];
+  let prev: { x: number; y: number } | null = null;
+  for (const row of rows) {
+    const card = row.querySelector(":scope > .card");
+    if (!card) continue;
+    const c = box(card), y = (c.t + c.b) / 2;
+    if (prev) {
+      const g = (c.l - prev.x) / 2;
+      spine.push({ d: `M${f1(prev.x)} ${f1(prev.y)} C${f1(prev.x + g)} ${f1(prev.y)} ${f1(c.l - g)} ${f1(y)} ${f1(c.l)} ${f1(y)}`, kind: "spine", len: 2 * g + Math.abs(y - prev.y) });
+    }
+    ports.push({ x: c.l, y, cls: row.querySelector(":scope > .node")?.getAttribute("class") ?? "node" });
+    prev = { x: c.r, y };
+  }
+  for (const lanes of w.querySelectorAll<HTMLElement>(".rows.desk .lanes")) {
+    const card = lanes.previousElementSibling;
     if (!card?.classList.contains("card")) continue;
-    const cr = card.getBoundingClientRect();
-    const x0 = (cr.left - wr.left) / k, y0 = (cr.top - wr.top) / k + 24;
+    const c = box(card);
+    const x0 = c.l, y0 = (c.t + c.b) / 2;
     for (const lane of lanes.children) {
-      const tog = lane.querySelector<HTMLElement>(":scope > .lane-tog");
+      const tog = lane.querySelector(":scope > .lane-tog");
       if (!tog) continue;
-      const r = tog.getBoundingClientRect();
-      const x1 = (r.left - wr.left) / k, y1 = (r.top + r.height / 2 - wr.top) / k;
-      const dy = y1 - y0, dx = x1 - x0;
-      /* how far the curve bows out: more for a longer drop, never past the gap to the column on the left */
-      const bow = Math.min(22, 10 + dy * 0.06);
-      const f = (n: number) => n.toFixed(1);
+      const t = box(tog);
+      const x1 = t.l, y1 = (t.t + t.b) / 2, dy = y1 - y0, dx = x1 - x0;
+      /* how far the curve bows out: more for a longer drop, never past the gap to the card on the left */
+      const bow = Math.min(26, 12 + dy * 0.06);
       list.push({
-        d: `M${f(x0)} ${f(y0)} C${f(x0 - bow)} ${f(y0 + dy * 0.15)} ${f(x1 - bow - dx)} ${f(y1 - dy * 0.15)} ${f(x1)} ${f(y1)}`,
+        d: `M${f1(x0)} ${f1(y0)} C${f1(x0 - bow)} ${f1(y0 + dy * 0.2)} ${f1(x1 - bow - dx)} ${f1(y1 - dy * 0.15)} ${f1(x1)} ${f1(y1)}`,
         kind: lane.classList.contains("rewind") ? "rewind" : lane.classList.contains("fork") ? "fork" : "agent",
         len: dy + 2 * bow,
       });
     }
   }
-  return { w: w.scrollWidth, h: w.scrollHeight, list };
+  return { w: w.scrollWidth, h: w.scrollHeight, spine, list, ports };
+}
+const sameWires = (a: Wires, b: Wires) =>
+  a.w === b.w && a.h === b.h &&
+  [a.spine, a.list].flat().map((x) => x.d).join() === [b.spine, b.list].flat().map((x) => x.d).join() &&
+  a.ports.map((p) => p.cls + p.y).join() === b.ports.map((p) => p.cls + p.y).join();
+
+function WirePath({ x, id, dots }: { x: Wire; id: string; dots: number }) {
+  const dur = Math.max(1.8, x.len / 36);
+  return (
+    <g className={`wire ${x.kind}`}>
+      <path id={id} d={x.d} />
+      {Array.from({ length: dots }, (_, j) => (
+        <circle key={j} r="1.7">
+          <animateMotion dur={`${dur.toFixed(2)}s`} begin={`${((-j * dur) / dots).toFixed(2)}s`} repeatCount="indefinite" calcMode="linear">
+            <mpath href={`#${id}`} />
+          </animateMotion>
+        </circle>
+      ))}
+    </g>
+  );
 }
 
-/** The connectors, under the cards, with a couple of dots drifting along each from the turn into its branch */
+/** The connectors, with dots drifting along them in the direction of time, and the nodes where the spine meets
+ *  each card. It sits over the cards but only ever draws in the gaps and on their edges. */
 function WireLayer({ wires }: { wires: Wires }) {
   const still = reduced();
   return (
     <svg className="wires" width={wires.w} height={wires.h} aria-hidden="true">
-      {wires.list.map((x, i) => {
-        const dur = Math.max(1.8, x.len / 36);
-        return (
-          <g key={i} className={`wire ${x.kind}`}>
-            <path id={`dw-${i}`} d={x.d} />
-            {!still &&
-              [0, 1].map((j) => (
-                <circle key={j} r="1.7">
-                  <animateMotion dur={`${dur.toFixed(2)}s`} begin={`${(-j * dur) / 2}s`} repeatCount="indefinite" calcMode="linear">
-                    <mpath href={`#dw-${i}`} />
-                  </animateMotion>
-                </circle>
-              ))}
-          </g>
-        );
-      })}
+      {wires.spine.map((x, i) => <WirePath key={`s${i}`} x={x} id={`ds-${i}`} dots={still ? 0 : 1} />)}
+      {wires.list.map((x, i) => <WirePath key={`b${i}`} x={x} id={`db-${i}`} dots={still ? 0 : 2} />)}
+      {wires.ports.map((p, i) =>
+        p.cls.includes("src") ? (
+          <rect key={i} className="port src" x={p.x - 5.5} y={p.y - 5.5} width="11" height="11" rx="3" />
+        ) : (
+          <circle key={i} className={p.cls.replace("node", "port")} cx={p.x} cy={p.y} r={p.cls.includes(" on") ? 6 : 4.5} />
+        ),
+      )}
     </svg>
   );
 }
@@ -190,7 +224,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
   const panelRef = useRef(panelW);
   panelRef.current = panelW;
   const [pct, setPct] = useState(100);
-  const [wires, setWires] = useState<Wires>({ w: 0, h: 0, list: [] });
+  const [wires, setWires] = useState<Wires>(NO_WIRES);
 
   /* where each spine row sits on the canvas (unscaled), measured after every layout change */
   const geo = useRef<{ left: number; right: number }[]>([]);
@@ -199,7 +233,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
     if (!w) return;
     geo.current = [...w.querySelectorAll<HTMLElement>(".row[data-row]")].map((r) => ({ left: r.offsetLeft, right: r.offsetLeft + r.offsetWidth }));
     const next = wiresIn(w, cam.current.k);
-    setWires((cur) => (cur.w === next.w && cur.h === next.h && cur.list.map((x) => x.d).join() === next.list.map((x) => x.d).join() ? cur : next));
+    setWires((cur) => (sameWires(cur, next) ? cur : next));
   }, []);
   /* cards change height when fonts arrive and lanes open with a short slide: measure again when things settle */
   useEffect(() => {
@@ -282,6 +316,8 @@ export function DeskBoard(p: Props & { panelW: number }) {
     measure();
     apply();
   }, [p.expanded, panelW, apply, measure]);
+  /* the selected card's node grows */
+  useLayoutEffect(() => measure(), [p.selId, measure]);
 
   useEffect(() => {
     api.current = {
@@ -413,8 +449,8 @@ export function DeskBoard(p: Props & { panelW: number }) {
       }}
     >
       <div className="world" ref={world}>
-        <WireLayer wires={wires} />
         <Rows {...p} desk />
+        <WireLayer wires={wires} />
       </div>
       <div className="zoom" style={{ right: panelW + 16 }}>
         <button type="button" onClick={() => zoomBtn(1 / 1.2)} aria-label="Zoom out"><Icon k="minus" size={14} /></button>

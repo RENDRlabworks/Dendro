@@ -17,7 +17,7 @@ Everything happens in the browser. There is no server and no AI; files are parse
 
 | | Phone | Desktop |
 |---|---|---|
-| Spine | Vertical scroll, branch lanes indented under their card | A horizontal spine on a canvas, left to right, times above each node, branches stacked below their turn on curved connectors |
+| Spine | Vertical scroll, branch lanes indented under their card | A horizontal spine on a canvas that runs through the middle of every card on curved connectors, each turn's time above its card, branches forking from the spine into lanes below their turn |
 | Navigation | Scroll; the rail on the right edge | Drag or scroll to pan in any direction (a mouse wheel pans along the spine, `Shift` + wheel up and down), pinch or `Ctrl` + wheel to zoom; the rail along the bottom |
 | Detail | Bottom sheet | The card opens into a modal; images and files open in a side panel |
 
