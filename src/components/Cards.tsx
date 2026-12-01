@@ -88,7 +88,7 @@ export const LaneView = memo(function LaneView({ b, expanded, selId, onToggle, o
   const lines = useLines();
   const open = expanded.has(b.id);
   return (
-    <div className={cx("lane", b.kind, b.parallel && "parallel", open && "open")}>
+    <div className={cx("lane", b.kind, b.parallel && "parallel", open && "open")} data-bid={b.id}>
       <button type="button" className="lane-tog" onClick={() => onToggle(b.id)} aria-expanded={open} title={`${b.label} · ${b.sub}`}>
         <Tile k={b.kind} kind={b.kind} size={18} />
         <span className="lane-l">{b.label}</span>

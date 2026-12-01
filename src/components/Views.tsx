@@ -225,6 +225,22 @@ export function DeskBoard(p: Props & { panelW: number }) {
   panelRef.current = panelW;
   const [pct, setPct] = useState(100);
   const [wires, setWires] = useState<Wires>(NO_WIRES);
+  /* cards you dragged somewhere else: a spine column by its turn number (or "src" for the session card), a branch
+     lane by its id, each with its offset in world units */
+  const moved = useRef(new Map<string, { x: number; y: number }>());
+  const [anyMoved, setAnyMoved] = useState(false);
+  const movable = (key: string) =>
+    world.current?.querySelector<HTMLElement>(key === "src" ? ".rows.desk > .row.src" : key.startsWith("lane:") ? `[data-bid="${CSS.escape(key.slice(5))}"]` : `.rows.desk > .row[data-row="${key}"]`) ?? null;
+  const place = (el: HTMLElement, o: { x: number; y: number }) => {
+    el.style.translate = o.x || o.y ? `${o.x.toFixed(1)}px ${o.y.toFixed(1)}px` : "";
+  };
+  /* lanes that open or reopen are new elements: put every moved card back where you left it after each render */
+  useLayoutEffect(() => {
+    for (const [key, o] of moved.current) {
+      const el = movable(key);
+      if (el && el.style.translate === "") place(el, o);
+    }
+  });
 
   /* where each spine row sits on the canvas (unscaled), measured after every layout change */
   const geo = useRef<{ left: number; right: number }[]>([]);
@@ -309,6 +325,8 @@ export function DeskBoard(p: Props & { panelW: number }) {
 
   useLayoutEffect(() => {
     cam.current = { x: 0, y: 0, k: 1 };
+    moved.current.clear();
+    setAnyMoved(false);
     measure();
     apply();
   }, [s, apply, measure]);
@@ -386,14 +404,28 @@ export function DeskBoard(p: Props & { panelW: number }) {
 
   /* drag to pan (mouse, pen or one finger), two fingers to pinch */
   const pts = useRef(new Map<number, { x: number; y: number }>());
-  const drag = useRef<{ x: number; y: number; cx: number; cy: number; moved: boolean; d?: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; cx: number; cy: number; moved: boolean; d?: number; card?: { el: HTMLElement; key: string; ox: number; oy: number } } | null>(null);
   const suppress = useRef(false);
+  const remeasure = useRef(0);
+  /* pressing on a card picks up its spine column, or the branch lane it sits in; anywhere else pans the board */
+  const pickUp = (target: Element) => {
+    const card = target.closest(".card");
+    if (!card) return undefined;
+    const lane = card.closest<HTMLElement>(".lane[data-bid]");
+    const row = card.closest<HTMLElement>(".rows.desk > .row");
+    const el = lane ?? row;
+    if (!el) return undefined;
+    const key = lane ? `lane:${lane.dataset.bid}` : row!.classList.contains("src") ? "src" : row!.dataset.row!;
+    const o = moved.current.get(key) ?? { x: 0, y: 0 };
+    return { el, key, ox: o.x, oy: o.y };
+  };
   const onDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || (e.target as Element).closest(".zoom")) return;
     stop();
+    const first = pts.current.size === 0;
     pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     suppress.current = false;
-    drag.current = { x: e.clientX, y: e.clientY, cx: cam.current.x, cy: cam.current.y, moved: false };
+    drag.current = { x: e.clientX, y: e.clientY, cx: cam.current.x, cy: cam.current.y, moved: false, card: first ? pickUp(e.target as Element) : undefined };
   };
   const onMove = (e: React.PointerEvent) => {
     const d = drag.current;
@@ -413,6 +445,15 @@ export function DeskBoard(p: Props & { panelW: number }) {
       d.moved = true;
       vp.current!.setPointerCapture(e.pointerId);
       vp.current!.classList.add("panning");
+      d.card?.el.classList.add("dragging");
+    }
+    if (d.card) {
+      const k = cam.current.k, o = { x: d.card.ox + dx / k, y: d.card.oy + dy / k };
+      moved.current.set(d.card.key, o);
+      place(d.card.el, o);
+      cancelAnimationFrame(remeasure.current);
+      remeasure.current = requestAnimationFrame(measure);
+      return;
     }
     cam.current.x = d.cx + dx;
     cam.current.y = d.cy + dy;
@@ -422,9 +463,32 @@ export function DeskBoard(p: Props & { panelW: number }) {
   const onUp = (e: React.PointerEvent) => {
     pts.current.delete(e.pointerId);
     if (drag.current?.moved) suppress.current = true;
+    if (drag.current?.card && drag.current.moved) {
+      drag.current.card.el.classList.remove("dragging");
+      setAnyMoved(true);
+      measure();
+    }
     if (pts.current.size === 0) drag.current = null;
     else if (drag.current) drag.current.d = undefined;
     vp.current?.classList.remove("panning");
+  };
+
+  /* every moved card glides back into place */
+  const resetLayout = () => {
+    for (const key of moved.current.keys()) {
+      const el = movable(key);
+      if (!el) continue;
+      if (!reduced()) el.animate([{ translate: el.style.translate || "0 0" }, { translate: "0 0" }], { duration: 320, easing: "cubic-bezier(.16, 1, .3, 1)" });
+      el.style.translate = "";
+    }
+    moved.current.clear();
+    setAnyMoved(false);
+    const t0 = performance.now();
+    const follow = () => {
+      measure();
+      if (performance.now() - t0 < 340) remeasure.current = requestAnimationFrame(follow);
+    };
+    follow();
   };
 
   const zoomBtn = (f: number) => {
@@ -454,6 +518,9 @@ export function DeskBoard(p: Props & { panelW: number }) {
       </div>
       <div className="zoom" style={{ right: panelW + 16 }}>
         <button type="button" onClick={() => zoomBtn(1 / 1.2)} aria-label="Zoom out"><Icon k="minus" size={14} /></button>
+        {anyMoved && (
+          <button type="button" className="zreset" onClick={resetLayout} title="Put every card back on the spine">Reset layout</button>
+        )}
         <button type="button" className="zpct" onClick={() => { const c = cam.current; glide(c.x, c.y, 1); setPct(100); }} aria-label="Reset zoom">{pct}%</button>
         <button type="button" onClick={() => zoomBtn(1.2)} aria-label="Zoom in"><Icon k="plus" size={14} /></button>
       </div>
