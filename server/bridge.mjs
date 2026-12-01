@@ -21,8 +21,11 @@ export function keyOf(transcriptPath) {
   return `${basename(dirname(transcriptPath))}/${id}`;
 }
 
-const HEAD = 256 * 1024;
-const LIST_MAX = 400;
+/* how much of a file to read for the list: a little first, more only when nothing you typed turns up in it (a session
+   can open with large attachments or a compaction summary) */
+const HEAD = 128 * 1024;
+const HEAD_MAX = 2 * 1024 * 1024;
+const LIST_MAX = 2000;
 
 async function readHead(file, n = HEAD) {
   const fh = await open(file, "r");
@@ -35,19 +38,31 @@ async function readHead(file, n = HEAD) {
   }
 }
 
+/** Context an app wraps around what you typed (an IDE's open file or selection, reminders): not your words */
+const WRAPPED = /<(ide_[\w-]+|system-reminder|local-command-[\w-]+|bash-[\w-]+|user-memory-input)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g;
+
 /** The first thing you typed in a session: skips meta messages, tool results, command output and caveats */
 function promptText(d) {
   if (d.type !== "user" || d.isMeta || d.isSidechain || d.toolUseResult) return null;
   const c = d.message?.content;
-  let t = typeof c === "string" ? c : Array.isArray(c) ? c.find((p) => p?.type === "text")?.text ?? "" : "";
   if (Array.isArray(c) && c.some((p) => p?.type === "tool_result")) return null;
-  t = t.trim();
+  const parts = typeof c === "string" ? [c] : Array.isArray(c) ? c.filter((p) => p?.type === "text").map((p) => String(p.text ?? "")) : [];
+  /* an IDE sends the open file as its own text part before yours: take the first part with words of yours */
+  let t = "";
+  for (const part of parts) {
+    const own = part.replace(WRAPPED, "").trim();
+    if (own) {
+      t = own;
+      break;
+    }
+  }
+  if (!t && Array.isArray(c) && c.some((p) => p?.type === "image")) t = "[Image]";
   const cmd = /<command-name>\s*([^<]+)<\/command-name>/.exec(t);
   if (cmd) {
     const args = /<command-args>([^<]*)<\/command-args>/.exec(t)?.[1]?.trim();
     return `${cmd[1].trim()}${args ? " " + args : ""}`;
   }
-  if (!t || t.startsWith("<") || t.startsWith("Caveat:") || t.startsWith("[Request interrupted")) return null;
+  if (!t || /^<(local-command|bash-|command-|task-notification|system)/.test(t) || t.startsWith("Caveat:") || t.startsWith("[Request interrupted")) return null;
   return t;
 }
 
@@ -56,11 +71,17 @@ const facts = new Map();
 async function sessionFacts(file, st) {
   const hit = facts.get(file);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
-  const head = await readHead(file).catch(() => "");
-  let title = "", prompt = "", cwd = "", branch = "", prompts = 0;
+  let title = "", prompt = "", cwd = "", branch = "", prompts = 0, turns = 0;
+  for (let n = HEAD; ; n *= 4) {
+    title = prompt = cwd = branch = "";
+    prompts = turns = 0;
+    scan(await readHead(file, Math.min(n, HEAD_MAX)).catch(() => ""), st.size > n);
+    if (prompt || title || n >= HEAD_MAX || n >= st.size) break;
+  }
+  function scan(head, cut) {
   const lines = head.split("\n");
-  /* the last line of the head is usually cut off */
-  if (st.size > HEAD) lines.pop();
+  /* the last line of a partial read is usually cut off */
+  if (cut) lines.pop();
   for (const line of lines) {
     if (!line.trim()) continue;
     let d;
@@ -72,6 +93,7 @@ async function sessionFacts(file, st) {
     if (d.type === "ai-title" && d.aiTitle) title = String(d.aiTitle);
     else if (d.type === "custom-title" && d.customTitle) title = String(d.customTitle);
     else if (d.type === "summary" && d.summary && !title) title = String(d.summary);
+    if ((d.type === "user" || d.type === "assistant") && !d.isSidechain) turns++;
     if (!cwd && d.cwd) cwd = String(d.cwd);
     if (!branch && d.gitBranch) branch = String(d.gitBranch);
     const p = promptText(d);
@@ -80,7 +102,8 @@ async function sessionFacts(file, st) {
       if (!prompt) prompt = p.split("\n")[0].slice(0, 200);
     }
   }
-  const f = { mtimeMs: st.mtimeMs, size: st.size, title, prompt, cwd, branch, prompts };
+  }
+  const f = { mtimeMs: st.mtimeMs, size: st.size, title, prompt, cwd, branch, prompts, turns };
   facts.set(file, f);
   return f;
 }
@@ -122,10 +145,14 @@ export function createBridge({ root = defaultRoot() } = {}) {
     }
     all.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
     const out = [];
+    let skipped = 0;
     for (const s of all.slice(0, LIST_MAX)) {
       const f = await sessionFacts(s.file, s.st);
-      /* sessions with nothing you typed (a resume that was never used, a stub) aren't worth listing */
-      if (!f.prompts && !f.title) continue;
+      /* a file with no messages at all (only summaries or file snapshots, left by a resume) isn't a session to read */
+      if (!f.turns && !f.title) {
+        skipped++;
+        continue;
+      }
       const agents = (await subagentFiles(join(root, s.project, s.id))).filter((x) => x.endsWith(".jsonl")).length;
       out.push({
         key: `${s.project}/${s.id}`,
@@ -140,7 +167,7 @@ export function createBridge({ root = defaultRoot() } = {}) {
         agents,
       });
     }
-    return { root, total: all.length, sessions: out };
+    return { root, total: all.length, skipped, sessions: out };
   }
 
   async function files(key) {
