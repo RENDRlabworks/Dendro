@@ -216,6 +216,48 @@ function WireLayer({ wires }: { wires: Wires }) {
   );
 }
 
+/* ---------- where you moved cards, kept per session in this browser ---------- */
+type Offsets = Map<string, { x: number; y: number }>;
+const LAYOUTS = "dendro.layouts";
+/** How many sessions' layouts to keep; the least recently changed go first */
+const KEEP = 40;
+function readLayouts(): Record<string, { t: number; m: Record<string, [number, number]> }> {
+  try {
+    const v = JSON.parse(localStorage.getItem(LAYOUTS) ?? "{}");
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+function loadLayout(sid: string): Offsets {
+  const m = readLayouts()[sid]?.m;
+  const out: Offsets = new Map();
+  if (m && typeof m === "object")
+    for (const [k, v] of Object.entries(m)) if (Array.isArray(v) && Number.isFinite(v[0]) && Number.isFinite(v[1])) out.set(k, { x: v[0], y: v[1] });
+  return out;
+}
+function saveLayout(sid: string, m: Offsets) {
+  try {
+    const all = readLayouts();
+    if (m.size) all[sid] = { t: Date.now(), m: Object.fromEntries([...m].map(([k, o]) => [k, [Math.round(o.x), Math.round(o.y)]])) };
+    else delete all[sid];
+    const keep = Object.entries(all).sort((a, b) => b[1].t - a[1].t).slice(0, KEEP);
+    localStorage.setItem(LAYOUTS, JSON.stringify(Object.fromEntries(keep)));
+  } catch {
+    /* storage blocked: the layout lasts until you close the page */
+  }
+}
+
+/** Where the middle of the spine sits on the canvas (unscaled, ignoring cards you moved): the median of the cards'
+ *  middles, so one tall card doesn't pull it off */
+function spineMid(w: HTMLElement) {
+  const ys = [...w.querySelectorAll<HTMLElement>(".rows.desk > .row")].flatMap((r) => {
+    const c = r.querySelector<HTMLElement>(":scope > .card");
+    return c ? [r.offsetTop + c.offsetTop + c.offsetHeight / 2] : [];
+  }).sort((a, b) => a - b);
+  return ys.length ? ys[Math.floor(ys.length / 2)] : 0;
+}
+
 export function DeskBoard(p: Props & { panelW: number }) {
   const { s, onView, api, panelW } = p;
   const vp = useRef<HTMLDivElement>(null), world = useRef<HTMLDivElement>(null);
@@ -257,7 +299,14 @@ export function DeskBoard(p: Props & { panelW: number }) {
     if (!w || typeof ResizeObserver !== "function") return;
     const rows = w.querySelector(".rows");
     if (!rows) return;
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(() => {
+      /* card heights settle as the font arrives: keep the spine centred until you move the board yourself */
+      if (!touched.current) {
+        home();
+        apply();
+      }
+      measure();
+    });
     ro.observe(rows);
     return () => ro.disconnect();
   }, [measure, s]);
@@ -287,8 +336,9 @@ export function DeskBoard(p: Props & { panelW: number }) {
     const v = vp.current, w = world.current, c = cam.current;
     if (!v || !w) return;
     const ww = w.scrollWidth * c.k, wh = w.scrollHeight * c.k, W = v.clientWidth - panelRef.current, H = v.clientHeight - 26;
-    c.x = clamp(c.x, Math.min(0, W - ww - 120), 120);
-    c.y = clamp(c.y, Math.min(0, H - wh - 80), 60);
+    /* a short or narrow session can sit in the middle of the screen; a big one can be pulled a little past its edges */
+    c.x = clamp(c.x, Math.min(0, W - ww - 120), Math.max(120, W - ww));
+    c.y = clamp(c.y, Math.min(0, H - wh - 80), Math.max(60, H * 0.62));
   }, []);
 
   const stop = () => cancelAnimationFrame(anim.current);
@@ -323,13 +373,30 @@ export function DeskBoard(p: Props & { panelW: number }) {
     setPct(Math.round(k * 100));
   }, [apply, bound]);
 
+  /* a new session: put back the cards you moved last time, and centre the spine on the screen */
+  const touched = useRef(false);
+  const home = useCallback(() => {
+    const v = vp.current, w = world.current;
+    if (!v || !w) return;
+    const W = v.clientWidth - panelRef.current, H = v.clientHeight - 26, ww = w.scrollWidth;
+    cam.current = { x: ww < W ? (W - ww) / 2 : 0, y: H / 2 - spineMid(w), k: 1 };
+    setPct(100);
+  }, []);
   useLayoutEffect(() => {
-    cam.current = { x: 0, y: 0, k: 1 };
-    moved.current.clear();
-    setAnyMoved(false);
+    const w = world.current;
+    w?.querySelectorAll<HTMLElement>(".rows.desk > .row, .rows.desk .lane[data-bid]").forEach((el) => (el.style.translate = ""));
+    moved.current = loadLayout(s.mainSession);
+    for (const [key, o] of moved.current) {
+      const el = movable(key);
+      if (el) place(el, o);
+    }
+    setAnyMoved(moved.current.size > 0);
+    touched.current = false;
+    home();
     measure();
     apply();
-  }, [s, apply, measure]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s, apply, measure, home]);
   useLayoutEffect(() => {
     measure();
     apply();
@@ -346,13 +413,14 @@ export function DeskBoard(p: Props & { panelW: number }) {
         const c = cam.current, wr = w.getBoundingClientRect(), er = el.getBoundingClientRect();
         const wx = (er.left - wr.left) / c.k, wy = (er.top - wr.top) / c.k, ew = er.width / c.k, eh = er.height / c.k;
         const W = v.clientWidth - panelRef.current, H = v.clientHeight - 26;
-        /* only move along an axis where the card is out of view: sideways, the card is centred; vertically, back up
-           to the spine for a spine card, a fifth of the way down for a branch card */
+        /* only move along an axis where the card is out of view: sideways, the card is centred; vertically, a spine
+           card is centred too, a branch card lands a third of the way down */
         const left = c.x + wx * c.k, top = c.y + wy * c.k;
         const inX = left >= 8 && left + ew * c.k <= W - 8, inY = top >= 8 && top + eh * c.k <= H - 8;
         const onSpine = !el.closest(".lanes");
         const tx = inX ? c.x : W / 2 - (wx + ew / 2) * c.k;
-        const ty = inY ? c.y : onSpine ? 0 : Math.min(0, H * 0.2 - wy * c.k);
+        const ty = inY ? c.y : onSpine ? H / 2 - (wy + eh / 2) * c.k : H * 0.33 - wy * c.k;
+        touched.current = true;
         if (smooth) glide(tx, ty);
         else {
           stop();
@@ -367,6 +435,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
   useEffect(() => {
     const v = vp.current!;
     const onWheel = (e: WheelEvent) => {
+      touched.current = true;
       if ((e.target as Element).closest(".zoom")) return;
       e.preventDefault();
       stop();
@@ -422,6 +491,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
   const onDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || (e.target as Element).closest(".zoom")) return;
     stop();
+    touched.current = true;
     const first = pts.current.size === 0;
     pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     suppress.current = false;
@@ -466,6 +536,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
     if (drag.current?.card && drag.current.moved) {
       drag.current.card.el.classList.remove("dragging");
       setAnyMoved(true);
+      saveLayout(s.mainSession, moved.current);
       measure();
     }
     if (pts.current.size === 0) drag.current = null;
@@ -483,6 +554,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
     }
     moved.current.clear();
     setAnyMoved(false);
+    saveLayout(s.mainSession, moved.current);
     const t0 = performance.now();
     const follow = () => {
       measure();
@@ -493,7 +565,7 @@ export function DeskBoard(p: Props & { panelW: number }) {
 
   const zoomBtn = (f: number) => {
     const v = vp.current!;
-    zoomAt(f, (v.clientWidth - panelW) / 2, v.clientHeight / 3);
+    zoomAt(f, (v.clientWidth - panelW) / 2, (v.clientHeight - 26) / 2);
   };
 
   return (
