@@ -2,6 +2,7 @@
 import { createContext, useContext, useEffect, useRef } from "react";
 import type { Img, Session, Turn } from "../lib/types";
 import { cx } from "../lib/format";
+import { useMorph } from "./Morph";
 import { Icon } from "./Icon";
 
 /** Lets any card, row or strip open an image, the gallery, or the image-file picker */
@@ -97,10 +98,13 @@ export function Lightbox({ s, index, onIndex, onClose, onGo }: { s: Session; ind
 
 /** Every image in the session, grouped under the turn that made it */
 export function Gallery({ s, mobile, closing, onClose, onGo }: { s: Session; mobile: boolean; closing: boolean; onClose: () => void; onGo: (turnId: string) => void }) {
-  const { addImages } = useImages();
+  const { addImages, open } = useImages();
   const groups = s.order.filter((t) => t.thumbs.length);
+  const root = useRef<HTMLElement>(null);
+  /* on the desktop it grows out of the session card's images, like any card into its modal */
+  useMorph(root, ".scard .c-media", closing, !mobile);
   return (
-    <aside className={cx("detail", mobile ? "sheet" : "side", closing && "closing")} aria-label="Images">
+    <aside ref={root} className={cx("detail", mobile ? "sheet" : "modal gallery", closing && "closing")} aria-label="Images" role={mobile ? undefined : "dialog"} aria-modal={!mobile || undefined}>
       {mobile && <button type="button" className="grab" onClick={onClose} aria-label="Close" />}
       <div className="dt-head">
         <span className="tile t-turn" style={{ width: 30, height: 30 }}><Icon k="image" size={18} /></span>
@@ -122,7 +126,18 @@ export function Gallery({ s, mobile, closing, onClose, onGo }: { s: Session; mob
               <span className="g-t">{t.title}</span>
               <Icon k="chev" size={14} className="chev" />
             </button>
-            <Strip images={t.thumbs} big />
+            {mobile ? (
+              <Strip images={t.thumbs} big />
+            ) : (
+              <div className="g-grid">
+                {t.thumbs.map((im, i) => (
+                  <button type="button" key={i} className={cx("g-tile", im.from === "you" && "by-you")} onClick={() => open(im)} title={im.label} aria-label={`View image: ${im.label}`}>
+                    <img src={im.src} alt="" loading="lazy" decoding="async" />
+                    <span>{im.from === "you" ? "Your image" : im.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
         ))}
       </div>

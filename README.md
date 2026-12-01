@@ -19,7 +19,7 @@ Everything happens in the browser. There is no server and no AI; files are parse
 |---|---|---|
 | Spine | Vertical scroll, branch lanes indented under their card | A horizontal spine on a canvas that runs through the middle of every card on curved connectors, each turn's time above its card, branches forking from the spine into lanes below their turn |
 | Navigation | Scroll; the rail on the right edge | Drag or scroll to pan in any direction (a mouse wheel pans along the spine, `Shift` + wheel up and down), pinch or `Ctrl` + wheel to zoom; drag a card to move it (and its branches), and it stays there next time you open the session; **Reset layout** puts everything back. Opens with the spine centred on the screen; the rail along the bottom |
-| Detail | Bottom sheet | The card opens into a modal; images and files open in a side panel |
+| Detail | Bottom sheet | The card opens into a modal; images open as a gallery of thumbnails in a modal, files in a side panel |
 
 Dendro is built desktop-first and dark by default; the phone layout is for a quick look.
 

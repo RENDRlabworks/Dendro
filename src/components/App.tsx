@@ -214,7 +214,7 @@ export function App() {
     });
   }, []);
   /* a modal (desktop) shrinks back into its card before it goes; side panels and sheets just slide away */
-  const modal = !mobile && !gallery && !files && (open || sess);
+  const modal = !mobile && !files && (open || sess || gallery);
   const close = useCallback(() => {
     if (!open && !gallery && !files && !sess) return;
     setClosing(true);
@@ -342,7 +342,7 @@ export function App() {
   const flagPos = sel && sel.flags.length ? flagged.findIndex((t) => t.id === sel.id) + 1 : 0;
   const tone = s ? (s.stats.red ? "red" : s.stats.amber ? "amber" : "") : "";
   const panelOpen = (open && !!sel) || gallery || !!files || sess;
-  const panelW = !mobile && (gallery || !!files) ? PANEL_W : 0;
+  const panelW = !mobile && !!files ? PANEL_W : 0;
   const toggleTime = () =>
     setByTime((v) => {
       try {
